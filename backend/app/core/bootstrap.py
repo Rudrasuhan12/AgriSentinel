@@ -19,6 +19,11 @@ async def init_db_tables():
         except Exception as e:
             print(f"[BOOTSTRAP] Notice on postgis extension verification: {e}")
         await conn.run_sync(Base.metadata.create_all)
+        try:
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_id VARCHAR(255);"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(500);"))
+        except Exception as e:
+            print(f"[BOOTSTRAP] Notice on user columns: {e}")
 
 
 async def bootstrap_initial_admin(db: AsyncSession | None = None) -> bool:

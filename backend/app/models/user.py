@@ -50,6 +50,8 @@ class User(Base):
     )
     is_mobile_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     is_email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    google_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    avatar_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

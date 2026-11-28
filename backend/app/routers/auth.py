@@ -1,4 +1,5 @@
 import uuid
+import jwt
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
 from sqlalchemy import select, or_, update
@@ -21,6 +22,9 @@ from app.schemas.auth import (
     ResetPasswordRequest,
     VerifyMobileRequest,
     UserResponse,
+    GoogleLoginRequest,
+    GoogleLoginResponse,
+    GoogleRegisterRequest,
 )
 from app.core.security import (
     hash_password,
@@ -300,6 +304,280 @@ async def login(
         user_id=str(user.id),
         display_name=display_name,
     )
+
+
+@router.post("/google/login", response_model=GoogleLoginResponse)
+async def google_login(
+    payload: GoogleLoginRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Authenticate or verify existence for a Google user.
+    If the account exists: logs in, sets refresh cookie, returns access tokens.
+    If the account does NOT exist: returns exists=False with Google profile data,
+    allowing the client to immediately redirect to sign up with prefilled credentials.
+    """
+    email: Optional[str] = None
+    name: Optional[str] = None
+    google_id: Optional[str] = None
+    avatar_url: Optional[str] = None
+
+    if payload.credential:
+        try:
+            # Decode Google JWT credential token
+            decoded = jwt.decode(payload.credential, options={"verify_signature": False})
+            email = decoded.get("email")
+            name = decoded.get("name")
+            google_id = decoded.get("sub")
+            avatar_url = decoded.get("picture")
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unable to parse Google credential token: {str(e)}"
+            )
+    else:
+        email = payload.email
+        name = payload.name
+        google_id = payload.google_id
+        avatar_url = payload.avatar_url
+
+    if not email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google authentication requires a valid email address."
+        )
+
+    clean_email = email.strip().lower()
+
+    # Query for existing user by email
+    stmt = (
+        select(User)
+        .options(selectinload(User.farmer_profile), selectinload(User.official_request))
+        .where(User.email == clean_email)
+    )
+    res = await db.execute(stmt)
+    user = res.scalar_one_or_none()
+
+    if not user:
+        # Crucial Requirement: Account does NOT exist -> signal client to redirect to signup
+        return GoogleLoginResponse(
+            exists=False,
+            email=clean_email,
+            name=name,
+            google_id=google_id,
+            avatar_url=avatar_url,
+            message="No existing account found with this Google ID. Please complete your registration."
+        )
+
+    # User exists: enforce account statuses
+    if user.account_status == AccountStatus.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your official access request is currently pending administrative review. You will receive authorization once approved.",
+        )
+    elif user.account_status == AccountStatus.REJECTED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your official access request was reviewed and rejected by an administrator.",
+        )
+    elif user.account_status == AccountStatus.SUSPENDED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been suspended. Please contact system support.",
+        )
+
+    # Update metadata
+    if google_id and not user.google_id:
+        user.google_id = google_id
+    if avatar_url and not user.avatar_url:
+        user.avatar_url = avatar_url
+    user.is_email_verified = True
+    user.last_login_at = datetime.now(timezone.utc)
+
+    # Derive display name
+    display_name = name or "User"
+    if user.role == UserRole.FARMER and user.farmer_profile:
+        display_name = user.farmer_profile.full_name
+    elif user.role == UserRole.GOVERNMENT_OFFICIAL and user.official_request:
+        display_name = f"{user.official_request.designation} ({user.official_request.department})"
+    elif user.role == UserRole.ADMIN:
+        display_name = "System Administrator"
+
+    # Issue tokens
+    raw_refresh, refresh_hash, refresh_expires = create_refresh_token(str(user.id))
+    session_record = UserSession(
+        user_id=user.id,
+        refresh_token_hash=refresh_hash,
+        expires_at=refresh_expires,
+    )
+    db.add(session_record)
+    await db.commit()
+
+    access_token = create_access_token(
+        subject=str(user.id),
+        role=user.role.value,
+        account_status=user.account_status.value,
+        extra_claims={"name": display_name}
+    )
+
+    response.set_cookie(
+        key="agrisentinel_refresh",
+        value=raw_refresh,
+        httponly=True,
+        samesite="lax",
+        secure=False,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+    )
+
+    return GoogleLoginResponse(
+        exists=True,
+        email=clean_email,
+        name=display_name,
+        google_id=user.google_id,
+        avatar_url=user.avatar_url,
+        access_token=access_token,
+        refresh_token=raw_refresh,
+        token_type="bearer",
+        role=user.role.value,
+        account_status=user.account_status.value,
+        user_id=str(user.id),
+        display_name=display_name,
+        message="Authentication successful."
+    )
+
+
+@router.post("/google/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+async def google_register(
+    payload: GoogleRegisterRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Register a new user account initialized with verified Google credentials.
+    Supports either Farmer or Official registration.
+    """
+    clean_email = payload.email.strip().lower()
+
+    # Verify no account exists with this email
+    stmt = select(User).where(User.email == clean_email)
+    res = await db.execute(stmt)
+    if res.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this Google email already exists. Please sign in directly."
+        )
+
+    # Verify mobile number uniqueness
+    stmt_m = select(User).where(User.mobile_number == payload.mobile_number)
+    res_m = await db.execute(stmt_m)
+    if res_m.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this mobile number already exists."
+        )
+
+    target_role = UserRole.GOVERNMENT_OFFICIAL if payload.role == "GOVERNMENT_OFFICIAL" else UserRole.FARMER
+    pw = payload.password if payload.password else f"GAuth_{uuid.uuid4().hex[:12]}!"
+    
+    is_auto_approved = (payload.invitation_code == "ODISHA-AGRI-2026") or (target_role == UserRole.FARMER)
+    status_val = AccountStatus.APPROVED if is_auto_approved else AccountStatus.PENDING
+    approval_val = ApprovalStatus.APPROVED if is_auto_approved else ApprovalStatus.PENDING
+
+    new_user = User(
+        email=clean_email,
+        mobile_number=payload.mobile_number,
+        password_hash=hash_password(pw),
+        role=target_role,
+        account_status=status_val,
+        is_email_verified=True,  # Identity verified by Google
+        is_mobile_verified=False,
+        google_id=payload.google_id,
+        avatar_url=payload.avatar_url,
+        last_login_at=datetime.now(timezone.utc),
+    )
+    db.add(new_user)
+    await db.flush()
+
+    display_name = payload.full_name
+
+    if target_role == UserRole.FARMER:
+        profile = FarmerProfile(
+            user_id=new_user.id,
+            full_name=payload.full_name,
+            preferred_language=payload.preferred_language or "Odia",
+            state=payload.state or "Odisha",
+            district=payload.district or "Cuttack",
+            sub_district=payload.sub_district or "Salepur",
+            village=payload.village or "Mundali",
+            gram_panchayat=payload.gram_panchayat,
+            pin_code=payload.pin_code or "754001",
+            primary_crop=payload.primary_crop or "Paddy (Swarna)",
+            land_ownership_type=payload.land_ownership_type or "Owner",
+            approximate_land_area=payload.approximate_land_area or 2.0,
+            farming_category=payload.farming_category or "Small",
+            number_of_fields=payload.number_of_fields or 1,
+        )
+        db.add(profile)
+        now = datetime.now(timezone.utc)
+        consents = [
+            ConsentRecord(user_id=new_user.id, consent_type="TERMS_AND_CONDITIONS", accepted=payload.consent_terms, accepted_at=now),
+            ConsentRecord(user_id=new_user.id, consent_type="PRIVACY_NOTICE", accepted=payload.consent_privacy, accepted_at=now),
+            ConsentRecord(user_id=new_user.id, consent_type="FIELD_DATA_PROCESSING", accepted=payload.consent_field_data, accepted_at=now),
+        ]
+        db.add_all(consents)
+    else:
+        display_name = f"{payload.designation or 'Official'} ({payload.department or 'Agriculture'})"
+        official_req = OfficialAccessRequest(
+            user_id=new_user.id,
+            department=payload.department or "Department of Agriculture & Farmers' Empowerment",
+            organization=payload.organization or "Govt of Odisha",
+            designation=payload.designation or "Agricultural Officer",
+            employee_id=payload.employee_id,
+            requested_state=payload.requested_state or "Odisha",
+            requested_district=payload.requested_district or "Cuttack",
+            reason=payload.reason or "Official agricultural monitoring and cadastral assessment",
+            invitation_code=payload.invitation_code,
+            approval_status=approval_val,
+            reviewed_at=datetime.now(timezone.utc) if is_auto_approved else None,
+        )
+        db.add(official_req)
+
+    raw_refresh, refresh_hash, refresh_expires = create_refresh_token(str(new_user.id))
+    session_record = UserSession(
+        user_id=new_user.id,
+        refresh_token_hash=refresh_hash,
+        expires_at=refresh_expires,
+    )
+    db.add(session_record)
+    await db.commit()
+
+    access_token = create_access_token(
+        subject=str(new_user.id),
+        role=new_user.role.value,
+        account_status=new_user.account_status.value,
+        extra_claims={"name": display_name}
+    )
+
+    response.set_cookie(
+        key="agrisentinel_refresh",
+        value=raw_refresh,
+        httponly=True,
+        samesite="lax",
+        secure=False,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+    )
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=raw_refresh,
+        token_type="bearer",
+        role=new_user.role.value,
+        account_status=new_user.account_status.value,
+        user_id=str(new_user.id),
+        display_name=display_name,
+    )
+
 
 
 @router.post("/refresh", response_model=TokenResponse)

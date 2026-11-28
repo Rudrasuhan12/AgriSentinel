@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days for development/testing
     REFRESH_TOKEN_EXPIRE_DAYS: int = 14
 
+    # Google OAuth 2.0 (Optional in development, required for live Google OAuth popup)
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+
     # Initial Administrator Bootstrap (Development Only)
     INITIAL_ADMIN_EMAIL: str = "admin@agrisentinel.local"
     INITIAL_ADMIN_MOBILE: str = "9876543210"
@@ -71,7 +75,7 @@ class Settings(BaseSettings):
     SENTINEL_HUB_PROCESS_URL: str = "https://sh.dataspace.copernicus.eu/api/v1/process"
 
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=("backend/.env", ".env", "../.env"),
         env_file_encoding="utf-8",
         extra="ignore"
     )

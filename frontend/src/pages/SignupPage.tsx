@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { 
   Tractor, 
   Landmark, 
@@ -13,8 +13,9 @@ import {
   Loader2,
   Globe
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, GoogleAuthPayload } from '../context/AuthContext';
 import { AuthUavShowcase } from '../components/auth/AuthUavShowcase';
+import { GoogleAuthModal, GoogleLogoSvg } from '../components/auth/GoogleAuthModal';
 
 // Odisha Districts with Sample Blocks for Dependent Dropdowns
 const ODISHA_LOCATIONS: Record<string, string[]> = {
@@ -30,7 +31,30 @@ const ODISHA_LOCATIONS: Record<string, string[]> = {
 
 export const SignupPage: React.FC = () => {
   const navigate = useNavigate();
-  const { registerFarmer, registerOfficial } = useAuth();
+  const location = useLocation();
+  const { registerFarmer, registerOfficial, googleLogin, googleRegister } = useAuth();
+
+  const redirectState = location.state as {
+    fromGoogleSignIn?: boolean;
+    googleProfile?: {
+      email: string;
+      full_name: string;
+      avatar_url?: string;
+      google_id?: string;
+    };
+    notice?: string;
+  } | undefined;
+
+  const [googleProfile, setGoogleProfile] = useState<{
+    email: string;
+    full_name: string;
+    avatar_url?: string;
+    google_id?: string;
+  } | null>(redirectState?.googleProfile || null);
+
+  const [googleNotice, setGoogleNotice] = useState<string | null>(redirectState?.notice || null);
+  const [isGoogleModalOpen, setIsGoogleModalOpen] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   // Role selection state: null | 'FARMER' | 'GOVERNMENT_OFFICIAL'
   const [selectedRole, setSelectedRole] = useState<'FARMER' | 'GOVERNMENT_OFFICIAL' | null>(null);
@@ -38,11 +62,11 @@ export const SignupPage: React.FC = () => {
   // Farmer multi-step form state (1 to 4)
   const [farmerStep, setFarmerStep] = useState<number>(1);
   const [farmerData, setFarmerData] = useState({
-    full_name: '',
+    full_name: redirectState?.googleProfile?.full_name || '',
     mobile_number: '',
-    email: '',
-    password: '',
-    confirm_password: '',
+    email: redirectState?.googleProfile?.email || '',
+    password: redirectState?.googleProfile ? 'GoogleAuth@2026' : '',
+    confirm_password: redirectState?.googleProfile ? 'GoogleAuth@2026' : '',
     preferred_language: 'Odia',
     state: 'Odisha',
     district: 'Cuttack',
@@ -63,10 +87,10 @@ export const SignupPage: React.FC = () => {
 
   // Official access request form state
   const [officialData, setOfficialData] = useState({
-    full_name: '',
-    official_email: '',
+    full_name: redirectState?.googleProfile?.full_name || '',
+    official_email: redirectState?.googleProfile?.email || '',
     mobile_number: '',
-    password: '',
+    password: redirectState?.googleProfile ? 'GoogleAuth@2026' : '',
     department: 'Department of Agriculture & Farmers\' Empowerment',
     organization: 'Govt of Odisha',
     designation: 'Agricultural Officer (AO)',
@@ -82,6 +106,69 @@ export const SignupPage: React.FC = () => {
   const [officialSubmitted, setOfficialSubmitted] = useState(false);
   const [farmerSuccess, setFarmerSuccess] = useState(false);
 
+  useEffect(() => {
+    if (redirectState?.googleProfile) {
+      setGoogleProfile(redirectState.googleProfile);
+      setGoogleNotice(redirectState.notice || null);
+      setFarmerData(prev => ({
+        ...prev,
+        full_name: redirectState.googleProfile?.full_name || prev.full_name,
+        email: redirectState.googleProfile?.email || prev.email,
+        password: prev.password || 'GoogleAuth@2026',
+        confirm_password: prev.confirm_password || 'GoogleAuth@2026',
+      }));
+      setOfficialData(prev => ({
+        ...prev,
+        full_name: redirectState.googleProfile?.full_name || prev.full_name,
+        official_email: redirectState.googleProfile?.email || prev.official_email,
+        password: prev.password || 'GoogleAuth@2026',
+      }));
+    }
+  }, [redirectState]);
+
+  const handleGoogleSignupSelect = async (payload: GoogleAuthPayload) => {
+    setGoogleLoading(true);
+    setErrorMessage(null);
+    try {
+      const res = await googleLogin(payload);
+      if (res.exists) {
+        setErrorMessage(`An account already exists for ${res.email}. Redirecting to your dashboard...`);
+        setTimeout(() => {
+          if (res.role === 'FARMER') navigate('/farmer/dashboard');
+          else if (res.role === 'GOVERNMENT_OFFICIAL') navigate('/government/dashboard');
+          else if (res.role === 'ADMIN') navigate('/admin/dashboard');
+          else navigate('/farmer/dashboard');
+        }, 1200);
+      } else {
+        setGoogleProfile({
+          email: res.email,
+          full_name: res.name || payload.name || '',
+          avatar_url: res.avatar_url || payload.avatar_url,
+          google_id: res.google_id || payload.google_id,
+        });
+        setFarmerData(prev => ({
+          ...prev,
+          full_name: res.name || payload.name || prev.full_name,
+          email: res.email,
+          password: prev.password || 'GoogleAuth@2026',
+          confirm_password: prev.confirm_password || 'GoogleAuth@2026',
+        }));
+        setOfficialData(prev => ({
+          ...prev,
+          full_name: res.name || payload.name || prev.full_name,
+          official_email: res.email,
+          password: prev.password || 'GoogleAuth@2026',
+        }));
+        setGoogleNotice(`Verified Google account: ${res.email}. Select your role to complete setup.`);
+        setIsGoogleModalOpen(false);
+      }
+    } catch (err: any) {
+      setErrorMessage(err.message || "Failed to initialize Google signup.");
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
   // Handle Farmer Registration Submission
   const handleFarmerSubmit = async () => {
     setErrorMessage(null);
@@ -92,27 +179,54 @@ export const SignupPage: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      await registerFarmer({
-        full_name: farmerData.full_name,
-        mobile_number: farmerData.mobile_number,
-        email: farmerData.email || undefined,
-        password: farmerData.password,
-        preferred_language: farmerData.preferred_language,
-        state: farmerData.state,
-        district: farmerData.district,
-        sub_district: farmerData.sub_district,
-        village: farmerData.village,
-        gram_panchayat: farmerData.gram_panchayat || undefined,
-        pin_code: farmerData.pin_code,
-        primary_crop: farmerData.primary_crop,
-        land_ownership_type: farmerData.land_ownership_type,
-        approximate_land_area: parseFloat(farmerData.approximate_land_area.toString()),
-        farming_category: farmerData.farming_category,
-        number_of_fields: parseInt(farmerData.number_of_fields.toString(), 10),
-        consent_terms: farmerData.consent_terms,
-        consent_privacy: farmerData.consent_privacy,
-        consent_field_data: farmerData.consent_field_data,
-      });
+      if (googleProfile) {
+        await googleRegister({
+          email: googleProfile.email,
+          full_name: farmerData.full_name,
+          google_id: googleProfile.google_id,
+          avatar_url: googleProfile.avatar_url,
+          role: 'FARMER',
+          mobile_number: farmerData.mobile_number,
+          password: farmerData.password || 'GoogleAuth@2026',
+          preferred_language: farmerData.preferred_language,
+          state: farmerData.state,
+          district: farmerData.district,
+          sub_district: farmerData.sub_district,
+          village: farmerData.village,
+          gram_panchayat: farmerData.gram_panchayat || undefined,
+          pin_code: farmerData.pin_code,
+          primary_crop: farmerData.primary_crop,
+          land_ownership_type: farmerData.land_ownership_type,
+          approximate_land_area: parseFloat(farmerData.approximate_land_area.toString()),
+          farming_category: farmerData.farming_category,
+          number_of_fields: parseInt(farmerData.number_of_fields.toString(), 10),
+          consent_terms: farmerData.consent_terms,
+          consent_privacy: farmerData.consent_privacy,
+          consent_field_data: farmerData.consent_field_data,
+        });
+      } else {
+        await registerFarmer({
+          full_name: farmerData.full_name,
+          mobile_number: farmerData.mobile_number,
+          email: farmerData.email || undefined,
+          password: farmerData.password,
+          preferred_language: farmerData.preferred_language,
+          state: farmerData.state,
+          district: farmerData.district,
+          sub_district: farmerData.sub_district,
+          village: farmerData.village,
+          gram_panchayat: farmerData.gram_panchayat || undefined,
+          pin_code: farmerData.pin_code,
+          primary_crop: farmerData.primary_crop,
+          land_ownership_type: farmerData.land_ownership_type,
+          approximate_land_area: parseFloat(farmerData.approximate_land_area.toString()),
+          farming_category: farmerData.farming_category,
+          number_of_fields: parseInt(farmerData.number_of_fields.toString(), 10),
+          consent_terms: farmerData.consent_terms,
+          consent_privacy: farmerData.consent_privacy,
+          consent_field_data: farmerData.consent_field_data,
+        });
+      }
 
       setFarmerSuccess(true);
       setTimeout(() => {
@@ -137,7 +251,27 @@ export const SignupPage: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      await registerOfficial(officialData);
+      if (googleProfile) {
+        await googleRegister({
+          email: googleProfile.email,
+          full_name: officialData.full_name,
+          google_id: googleProfile.google_id,
+          avatar_url: googleProfile.avatar_url,
+          role: 'GOVERNMENT_OFFICIAL',
+          mobile_number: officialData.mobile_number,
+          password: officialData.password || 'GoogleAuth@2026',
+          department: officialData.department,
+          organization: officialData.organization,
+          designation: officialData.designation,
+          employee_id: officialData.employee_id,
+          requested_state: officialData.requested_state,
+          requested_district: officialData.requested_district,
+          reason: officialData.reason,
+          invitation_code: officialData.invitation_code,
+        });
+      } else {
+        await registerOfficial(officialData);
+      }
       setOfficialSubmitted(true);
     } catch (err: any) {
       setErrorMessage(err.message || "Failed to submit official access request.");
@@ -225,6 +359,52 @@ export const SignupPage: React.FC = () => {
                 <div className="mb-3.5 p-2.5 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2 text-xs text-red-700 animate-in fade-in">
                   <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
                   <span>{errorMessage}</span>
+                </div>
+              )}
+
+              {/* Google Verified Banner */}
+              {googleProfile && (
+                <div className="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200/90 text-emerald-900 flex items-start gap-2.5 animate-in fade-in">
+                  <div className="p-1 rounded-lg bg-white border border-emerald-200 shrink-0 mt-0.5 shadow-2xs">
+                    <GoogleLogoSvg className="w-4 h-4" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-bold text-emerald-950 flex items-center justify-between gap-1">
+                      <span>Google Account Verified</span>
+                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-200/80 text-emerald-900 font-bold">
+                        READY
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-medium text-emerald-800 truncate">
+                      {googleProfile.email}
+                    </div>
+                    <p className="text-[10px] text-emerald-700/90 mt-0.5 leading-snug">
+                      {googleNotice || "No existing account found with this Google ID. Select your role below to complete registration."}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Direct Sign Up with Google Button (when not yet authenticated via Google) */}
+              {!googleProfile && selectedRole === null && (
+                <div className="mb-4">
+                  <button
+                    type="button"
+                    onClick={() => setIsGoogleModalOpen(true)}
+                    disabled={isSubmitting || googleLoading}
+                    className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60"
+                  >
+                    <GoogleLogoSvg className="w-4 h-4 shrink-0" />
+                    <span>{googleLoading ? "Connecting to Google..." : "Sign up with Google"}</span>
+                  </button>
+                  <div className="relative my-3.5">
+                    <div className="absolute inset-0 flex items-center">
+                      <div className="w-full border-t border-slate-200/80" />
+                    </div>
+                    <div className="relative flex justify-center text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                      <span className="bg-white px-2.5">or choose role to register</span>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -379,15 +559,27 @@ export const SignupPage: React.FC = () => {
                           />
                         </div>
                         <div>
-                          <label className="block text-[10px] font-mono uppercase tracking-wider font-bold text-[#475569] mb-1">
-                            Email (Optional)
-                          </label>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[10px] font-mono uppercase tracking-wider font-bold text-[#475569]">
+                              Email {googleProfile ? "(Google Verified)" : "(Optional)"}
+                            </label>
+                            {googleProfile && (
+                              <span className="text-[9px] font-mono font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                                ✓ Verified
+                              </span>
+                            )}
+                          </div>
                           <input 
                             type="email" 
+                            readOnly={!!googleProfile}
                             value={farmerData.email} 
                             onChange={(e) => setFarmerData({...farmerData, email: e.target.value})}
                             placeholder="farmer@example.com"
-                            className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs text-[#0f172a] placeholder:text-gray-400 focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all"
+                            className={`w-full px-3 py-2 rounded-xl border text-xs text-[#0f172a] placeholder:text-gray-400 transition-all ${
+                              googleProfile
+                                ? 'bg-slate-50 border-emerald-300 text-slate-600 cursor-not-allowed'
+                                : 'border-gray-300 bg-white focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15'
+                            }`}
                           />
                         </div>
                       </div>
@@ -794,16 +986,28 @@ export const SignupPage: React.FC = () => {
                       </div>
 
                       <div>
-                        <label className="block text-[10px] font-mono uppercase tracking-wider font-bold text-[#475569] mb-1">
-                          Official Gov Email *
-                        </label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[10px] font-mono uppercase tracking-wider font-bold text-[#475569]">
+                            Official Gov Email *
+                          </label>
+                          {googleProfile && (
+                            <span className="text-[9px] font-mono font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                              ✓ Verified
+                            </span>
+                          )}
+                        </div>
                         <input 
                           type="email" 
                           required
+                          readOnly={!!googleProfile}
                           value={officialData.official_email}
                           onChange={(e) => setOfficialData({...officialData, official_email: e.target.value})}
                           placeholder="official@odisha.gov.in"
-                          className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white text-xs text-[#0f172a] focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all"
+                          className={`w-full px-3 py-2 rounded-xl border text-xs text-[#0f172a] transition-all ${
+                            googleProfile
+                              ? 'bg-slate-50 border-emerald-300 text-slate-600 cursor-not-allowed'
+                              : 'border-gray-300 bg-white focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15'
+                          }`}
                         />
                       </div>
                     </div>
@@ -972,6 +1176,15 @@ export const SignupPage: React.FC = () => {
           <span className="text-emerald-600 font-mono text-[10px]">● System Online</span>
         </div>
       </footer>
+
+      {/* Google Authentication Modal */}
+      <GoogleAuthModal
+        isOpen={isGoogleModalOpen}
+        onClose={() => setIsGoogleModalOpen(false)}
+        onSelectGoogleUser={handleGoogleSignupSelect}
+        mode="signup"
+        isLoading={googleLoading}
+      />
 
     </div>
   );

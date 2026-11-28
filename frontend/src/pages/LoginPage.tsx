@@ -17,8 +17,9 @@ import {
   CheckCircle2,
   Globe
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, GoogleAuthPayload } from '../context/AuthContext';
 import { AuthUavShowcase } from '../components/auth/AuthUavShowcase';
+import { GoogleAuthModal, GoogleLogoSvg } from '../components/auth/GoogleAuthModal';
 
 type PersonaType = 'FARMER' | 'GOVERNMENT_OFFICIAL' | 'ADMIN';
 
@@ -76,7 +77,7 @@ const PERSONAS: PersonaInfo[] = [
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, googleLogin } = useAuth();
 
   const [activePersona, setActivePersona] = useState<PersonaType>('FARMER');
   const [identifier, setIdentifier] = useState('');
@@ -88,12 +89,55 @@ export const LoginPage: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [quickFillSuccess, setQuickFillSuccess] = useState(false);
 
+  const [isGoogleModalOpen, setIsGoogleModalOpen] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+
   const activePersonaConfig = PERSONAS.find(p => p.id === activePersona) || PERSONAS[0];
 
   const handleSelectPersona = (personaId: PersonaType) => {
     setActivePersona(personaId);
     setErrorMessage(null);
     setQuickFillSuccess(false);
+  };
+
+  const handleGoogleAuthSelect = async (payload: GoogleAuthPayload) => {
+    setGoogleLoading(true);
+    setErrorMessage(null);
+    try {
+      const res = await googleLogin(payload);
+      setIsGoogleModalOpen(false);
+
+      if (res.exists) {
+        // User exists: direct to respective dashboard
+        if (res.role === 'FARMER') {
+          navigate('/farmer/dashboard');
+        } else if (res.role === 'GOVERNMENT_OFFICIAL') {
+          navigate('/government/dashboard');
+        } else if (res.role === 'ADMIN') {
+          navigate('/admin/dashboard');
+        } else {
+          navigate('/farmer/dashboard');
+        }
+      } else {
+        // Crucial requirement: Account does NOT exist -> redirect to sign up page with pre-filled details
+        navigate('/signup', {
+          state: {
+            fromGoogleSignIn: true,
+            googleProfile: {
+              email: res.email,
+              full_name: res.name || payload.name || '',
+              avatar_url: res.avatar_url || payload.avatar_url,
+              google_id: res.google_id || payload.google_id,
+            },
+            notice: `No existing account found for ${res.email}. Please complete your registration below to activate your account.`
+          }
+        });
+      }
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Google authentication failed. Please try again.');
+    } finally {
+      setGoogleLoading(false);
+    }
   };
 
   const handleQuickFill = () => {
@@ -276,6 +320,27 @@ export const LoginPage: React.FC = () => {
                 </div>
               )}
 
+              {/* Google Sign In Quick Action */}
+              <div className="mb-3">
+                <button
+                  type="button"
+                  onClick={() => setIsGoogleModalOpen(true)}
+                  disabled={isSubmitting || googleLoading}
+                  className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60"
+                >
+                  <GoogleLogoSvg className="w-4 h-4 shrink-0" />
+                  <span>{googleLoading ? "Checking Google Account..." : "Sign in with Google"}</span>
+                </button>
+                <div className="relative my-3">
+                  <div className="absolute inset-0 flex items-center">
+                    <div className="w-full border-t border-slate-200/80" />
+                  </div>
+                  <div className="relative flex justify-center text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                    <span className="bg-white px-2.5">or continue with credentials</span>
+                  </div>
+                </div>
+              </div>
+
               {/* Login Form */}
               <form onSubmit={handleSubmit} className="space-y-3">
                 
@@ -437,6 +502,15 @@ export const LoginPage: React.FC = () => {
           <span className="text-emerald-600 font-mono text-[10px]">● System Online</span>
         </div>
       </footer>
+
+      {/* Google Authentication Modal */}
+      <GoogleAuthModal
+        isOpen={isGoogleModalOpen}
+        onClose={() => setIsGoogleModalOpen(false)}
+        onSelectGoogleUser={handleGoogleAuthSelect}
+        mode="signin"
+        isLoading={googleLoading}
+      />
 
     </div>
   );

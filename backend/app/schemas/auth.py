@@ -93,3 +93,64 @@ class UserResponse(BaseModel):
     display_name: str
     profile: Optional[Dict[str, Any]] = None
 
+
+class GoogleLoginRequest(BaseModel):
+    credential: Optional[str] = None  # Raw Google ID token JWT
+    email: Optional[str] = None
+    name: Optional[str] = None
+    google_id: Optional[str] = None
+    avatar_url: Optional[str] = None
+
+
+class GoogleLoginResponse(BaseModel):
+    exists: bool
+    email: str
+    name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    google_id: Optional[str] = None
+    message: Optional[str] = None
+    # Provided when exists == True
+    access_token: Optional[str] = None
+    refresh_token: Optional[str] = None
+    token_type: str = "bearer"
+    role: Optional[str] = None
+    account_status: Optional[str] = None
+    user_id: Optional[str] = None
+    display_name: Optional[str] = None
+
+
+class GoogleRegisterRequest(BaseModel):
+    email: str
+    full_name: str = Field(..., min_length=2, max_length=150)
+    google_id: Optional[str] = None
+    avatar_url: Optional[str] = None
+    role: str = Field(..., description="FARMER or GOVERNMENT_OFFICIAL")
+    mobile_number: str = Field(..., pattern=r"^[6-9]\d{9}$")
+    password: Optional[str] = None
+    # Farmer fields
+    preferred_language: Optional[str] = "Odia"
+    state: Optional[str] = "Odisha"
+    district: Optional[str] = "Cuttack"
+    sub_district: Optional[str] = "Salepur"
+    village: Optional[str] = "Mundali"
+    gram_panchayat: Optional[str] = None
+    pin_code: Optional[str] = "754001"
+    primary_crop: Optional[str] = "Paddy (Swarna)"
+    land_ownership_type: Optional[str] = "Owner"
+    approximate_land_area: Optional[float] = 2.0
+    farming_category: Optional[str] = "Small"
+    number_of_fields: Optional[int] = 1
+    consent_terms: bool = True
+    consent_privacy: bool = True
+    consent_field_data: bool = True
+    # Official fields
+    department: Optional[str] = "Department of Agriculture & Farmers' Empowerment"
+    organization: Optional[str] = "Govt of Odisha"
+    designation: Optional[str] = "Agricultural Officer (AO)"
+    employee_id: Optional[str] = None
+    requested_state: Optional[str] = "Odisha"
+    requested_district: Optional[str] = "Cuttack"
+    reason: Optional[str] = "Official agricultural monitoring and cadastral assessment"
+    invitation_code: Optional[str] = None
+
+
