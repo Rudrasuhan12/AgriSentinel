@@ -97,7 +97,16 @@ export const ReviewMeshModal: React.FC<ReviewMeshModalProps> = ({
               </div>
 
               <div className="w-full">
-                <Interactive3DHeapViewer height="420px" showControls={true} />
+                <Interactive3DHeapViewer
+                  height="420px"
+                  showControls={true}
+                  reconstructionId={mission.id}
+                  meshGlbUrl={mission.mesh_scaled_glb_url || mission.mesh_glb_url}
+                  volumeM3={mission.heap_volume_m3}
+                  massQuintals={mission.estimated_mass_qtl}
+                  jobStatus={mission.validation_status === 'APPROVED' ? 'COMPLETED_VERIFIED' : 'COMPLETED_SCALED'}
+                  scaleStatus="VALIDATED"
+                />
               </div>
 
               <div className="p-3 bg-slate-900 border-t border-slate-800 flex items-center justify-between text-xs text-slate-300">

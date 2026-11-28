@@ -30,6 +30,7 @@ from typing import Dict, List, Optional, Tuple, Any
 import cv2
 import numpy as np
 import open3d as o3d
+from scipy.interpolate import griddata
 
 from app.services.yield_engine import YieldEngine, DensityProvenance
 
@@ -362,6 +363,46 @@ class ROIVolumeService:
         max_height_m = 0.0
         valid_cells_count = 0
 
+        # Identify populated and empty cells inside the ROI polygon
+        total_roi_cells = int(np.sum(inside_cell_mask))
+        populated_roi_mask = inside_cell_mask & (dem_max_z > -990.0)
+        initial_valid_cells = int(np.sum(populated_roi_mask))
+
+        cell_coverage_percentage = (
+            round((initial_valid_cells / total_roi_cells) * 100.0, 2)
+            if total_roi_cells > 0
+            else 100.0
+        )
+
+        empty_interior_mask = inside_cell_mask & (dem_max_z <= -990.0)
+        empty_interior_count = int(np.sum(empty_interior_mask))
+
+        # Linear interpolation for interior holes inside the ROI polygon
+        # (with nearest-neighbor fallback for convex boundary edges within ROI).
+        # Exterior cells outside the ROI polygon remain strictly excluded (-999.0).
+        if empty_interior_count > 0 and initial_valid_cells >= 3:
+            try:
+                known_idx = np.where(populated_roi_mask)
+                known_pts = np.column_stack([XC[known_idx], YC[known_idx]])
+                known_vals = dem_max_z[known_idx]
+
+                empty_idx = np.where(empty_interior_mask)
+                empty_pts = np.column_stack([XC[empty_idx], YC[empty_idx]])
+
+                interp_linear = griddata(known_pts, known_vals, empty_pts, method='linear')
+                nan_mask = np.isnan(interp_linear)
+                if np.any(nan_mask):
+                    interp_nearest = griddata(known_pts, known_vals, empty_pts[nan_mask], method='nearest')
+                    interp_linear[nan_mask] = interp_nearest
+
+                dem_max_z[empty_idx] = interp_linear
+                logger.info(
+                    "Interpolated %d interior holes within ROI polygon (Initial coverage: %.1f%%)",
+                    empty_interior_count, cell_coverage_percentage
+                )
+            except Exception as interp_exc:
+                logger.warning("Interior hole interpolation warning: %s", interp_exc)
+
         for i in range(nx):
             for j in range(ny):
                 if not inside_cell_mask[i, j]:
@@ -406,6 +447,10 @@ class ROIVolumeService:
             "estimated_mass_quintals": estimated_mass_quintals,
             "mass_diagnostics": mass_result,
             "grid_resolution_m": grid_res_m,
+            "cell_coverage_percentage": cell_coverage_percentage,
+            "total_roi_cells": total_roi_cells,
+            "initial_valid_cells": initial_valid_cells,
+            "interpolated_interior_cells": empty_interior_count,
             "valid_cells_integrated": valid_cells_count,
             "total_points_inside_roi": len(inside_pts),
             "ring_ground_points_count": len(ring_ground_pts),

@@ -71,12 +71,21 @@ class HeapReconstructionResponse(BaseModel):
     id: str
     survey_id: str
     parcel_code: str
-    volume_cubic_meters: float
-    bulk_density_kg_per_m3: float
-    estimated_mass_quintals: float
-    point_cloud_count: int
-    rmse_vertical_cm: float
-    error_margin_percent: float
+    job_status: Optional[str] = None
+    scale_status: Optional[str] = None
+    mesh_glb_url: Optional[str] = None
+    mesh_scaled_glb_url: Optional[str] = None
+    topdown_preview_url: Optional[str] = None
+    footprint_area_sqm: Optional[float] = None
+    peak_height_m: Optional[float] = None
+    roi_validated: Optional[bool] = None
+    scale_factor: Optional[float] = None
+    volume_cubic_meters: Optional[float] = None
+    bulk_density_kg_per_m3: Optional[float] = None
+    estimated_mass_quintals: Optional[float] = None
+    point_cloud_count: Optional[int] = None
+    rmse_vertical_cm: Optional[float] = None
+    error_margin_percent: Optional[float] = None
     created_at: str
 
 

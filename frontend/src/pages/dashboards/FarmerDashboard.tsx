@@ -36,7 +36,8 @@ import {
   Sparkles,
   Cpu,
   FolderUp,
-  CheckCircle
+  CheckCircle,
+  Ruler
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { InteractiveGISParcelMap } from '../../components/gis/InteractiveGISParcelMap';
@@ -148,6 +149,14 @@ export const FarmerDashboard: React.FC = () => {
   const [selectedSurveyId, setSelectedSurveyId] = useState<string>('');
   const [uploadFeedback, setUploadFeedback] = useState<any | null>(null);
 
+  // Metric Scale Calibration Modal States
+  const [showScaleModal, setShowScaleModal] = useState(false);
+  const [isCalibratingScale, setIsCalibratingScale] = useState(false);
+  const [scaleMarkerA, setScaleMarkerA] = useState('0');
+  const [scaleMarkerB, setScaleMarkerB] = useState('1');
+  const [scaleTargetDist, setScaleTargetDist] = useState('1.0');
+  const [scaleDict, setScaleDict] = useState('DICT_APRILTAG_36h11');
+
   const fetchSummary = async () => {
     try {
       setLoading(true);
@@ -206,7 +215,7 @@ export const FarmerDashboard: React.FC = () => {
   const triggerPhotogrammetry = async () => {
     try {
       setIsReconstructing(true);
-      setReconMessage(null);
+      setReconMessage({ text: 'Resolving active UAV survey mission...', type: 'success' });
       
       // 1. Resolve an active survey ID (check state, then backend, then create from parcel)
       let srvId = surveys.length > 0 ? surveys[0].id : null;
@@ -247,25 +256,122 @@ export const FarmerDashboard: React.FC = () => {
         return;
       }
 
+      // 2. Dispatch genuine async reconstruction job (Stages 2, 3 & 4)
       const formData = new FormData();
       formData.append('survey_id', srvId);
-      formData.append('bulk_density_kg_m3', '578.0');
-      formData.append('reference_scale_bar_meters', '1.0');
+      formData.append('scale_marker_id_a', scaleMarkerA);
+      formData.append('scale_marker_id_b', scaleMarkerB);
+      formData.append('scale_target_distance_m', scaleTargetDist);
+      formData.append('scale_dictionary_name', scaleDict);
 
-      const result = await api.post('/api/processing/reconstruction', formData);
+      const startRes = await api.post<{ reconstruction_id: string; job_status: string; message: string }>(
+        '/api/processing/reconstruction/start',
+        formData
+      );
+
+      const reconId = startRes.reconstruction_id;
       setReconMessage({
-        text: `Photogrammetry reconstruction completed! Estimated Volume: ${result.volume_m3} m³ (${result.estimated_mass_quintals} Quintals)`,
+        text: `Reconstruction job started (${reconId.slice(0, 8)}). Initializing PyCOLMAP SfM...`,
         type: 'success'
       });
-      fetchTabDetails('reconstructions');
-      fetchSummary();
+
+      // 3. Poll /api/processing/reconstruction/{id}/status periodically
+      const pollIntervalMs = 2500;
+      const maxPollAttempts = 120; // 5 minutes max
+      let attempts = 0;
+
+      while (attempts < maxPollAttempts) {
+        attempts++;
+        await new Promise((r) => setTimeout(r, pollIntervalMs));
+
+        try {
+          const status = await api.get<any>(`/api/processing/reconstruction/${reconId}/status`);
+          const jobState = status.job_status;
+
+          if (jobState === 'SPARSE_SFM') {
+            setReconMessage({
+              text: `[Stage 2] PyCOLMAP Sparse SfM running... (${status.counts?.aligned_images || 0}/${status.counts?.total_images || 0} images aligned)`,
+              type: 'success'
+            });
+          } else if (jobState === 'DENSE_MVS') {
+            setReconMessage({
+              text: `[Stage 3a] COLMAP CUDA Dense MVS stereo fusion running on RTX 4060...`,
+              type: 'success'
+            });
+          } else if (jobState === 'MESH_EXPORT') {
+            setReconMessage({
+              text: `[Stage 3b] Open3D Poisson surface reconstruction & GLB export...`,
+              type: 'success'
+            });
+          } else if (jobState === 'COMPLETED_SCALED' || jobState === 'COMPLETED_VERIFIED') {
+            setReconMessage({
+              text: `Reconstruction complete & scale validated! Dense points: ${status.counts?.dense_points?.toLocaleString() || 0}. Select ROI to compute verified volume.`,
+              type: 'success'
+            });
+            await fetchTabDetails('reconstructions');
+            await fetchSummary();
+            return;
+          } else if (jobState === 'COMPLETED_UNSCALED') {
+            setReconMessage({
+              text: `Reconstruction complete (Unscaled). Calibrate scale or select ROI boundary.`,
+              type: 'success'
+            });
+            await fetchTabDetails('reconstructions');
+            await fetchSummary();
+            return;
+          } else if (jobState === 'FAILED') {
+            setReconMessage({
+              text: `Photogrammetry reconstruction failed: ${status.error_message || 'Unknown error'}`,
+              type: 'error'
+            });
+            await fetchTabDetails('reconstructions');
+            return;
+          }
+        } catch (pollErr: any) {
+          console.warn('Status poll retry:', pollErr);
+        }
+      }
+
+      setReconMessage({
+        text: 'Reconstruction job is running in background. Check status shortly.',
+        type: 'success'
+      });
+      await fetchTabDetails('reconstructions');
     } catch (err: any) {
       setReconMessage({
-        text: err.response?.data?.detail || err.message || 'Failed to complete photogrammetry reconstruction.',
+        text: err.response?.data?.detail || err.message || 'Failed to dispatch photogrammetry reconstruction.',
         type: 'error'
       });
     } finally {
       setIsReconstructing(false);
+    }
+  };
+
+  const handleCalibrateScale = async () => {
+    if (!latestRecon?.id) return;
+    try {
+      setIsCalibratingScale(true);
+      const formData = new FormData();
+      formData.append('marker_id_a', scaleMarkerA);
+      formData.append('marker_id_b', scaleMarkerB);
+      formData.append('target_distance_m', scaleTargetDist);
+      formData.append('dictionary_name', scaleDict);
+
+      await api.post(`/api/processing/reconstruction/${latestRecon.id}/calibrate-scale`, formData);
+      setReconMessage({
+        text: 'Metric scale calibrated successfully! Dense cloud and mesh scaled in meters.',
+        type: 'success'
+      });
+      setShowScaleModal(false);
+      await fetchTabDetails('reconstructions');
+      await fetchSummary();
+    } catch (err: any) {
+      setReconMessage({
+        text: err.response?.data?.detail || err.message || 'Scale calibration failed.',
+        type: 'error'
+      });
+    } finally {
+      setIsCalibratingScale(false);
     }
   };
 
@@ -1075,6 +1181,16 @@ export const FarmerDashboard: React.FC = () => {
                     <span>{isReconstructing ? 'Reconstructing...' : 'Run Photogrammetry Pipeline'}</span>
                   </button>
 
+                  {latestRecon && (
+                    <button
+                      onClick={() => setShowScaleModal(true)}
+                      className="px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer"
+                    >
+                      <Ruler className="w-4 h-4 text-emerald-700" />
+                      <span>Calibrate Scale</span>
+                    </button>
+                  )}
+
                   <button
                     onClick={exportYieldCSV}
                     className="px-3.5 py-2.5 rounded-xl border border-[#E2E9E4] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer"
@@ -1115,17 +1231,37 @@ export const FarmerDashboard: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-mono bg-white border border-[#E2E9E4] px-2 py-0.5 rounded text-slate-600">
-                        {latestRecon ? 'RANSAC Base Plane' : 'Illustrative Demo'}
+                        {latestRecon?.scale_status === 'VALIDATED' ? 'Validated Metric Datum' : 'SfM Datum'}
                       </span>
-                      <span className="text-[10px] font-mono bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded font-bold">
-                        {latestRecon ? 'Actual Reconstruction' : '⚠ Concept Preview'}
+                      <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
+                        latestRecon?.scale_status === 'VALIDATED' 
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-amber-50 text-amber-700 border border-amber-200'
+                      }`}>
+                        {latestRecon?.scale_status === 'VALIDATED' ? '✓ Metric Scaled' : '⚠ Unscaled SfM'}
                       </span>
                     </div>
                   </div>
 
                   {/* Three.js Interactive WebGL Container */}
                   <div className="relative bg-slate-950 flex-1 min-h-[460px]">
-                    <Interactive3DHeapViewer height="460px" showControls={true} />
+                    <Interactive3DHeapViewer
+                      height="460px"
+                      showControls={true}
+                      reconstructionId={latestRecon?.id}
+                      meshGlbUrl={latestRecon?.mesh_scaled_glb_url || latestRecon?.mesh_glb_url}
+                      topdownPreviewUrl={latestRecon?.topdown_preview_url}
+                      jobStatus={latestRecon?.job_status}
+                      scaleStatus={latestRecon?.scale_status}
+                      volumeM3={latestRecon?.volume_cubic_meters ?? null}
+                      massQuintals={latestRecon?.estimated_mass_quintals ?? null}
+                      footprintAreaSqm={latestRecon?.footprint_area_sqm ?? latestRecon?.footprint_area_m2 ?? null}
+                      peakHeightM={latestRecon?.peak_height_m ?? latestRecon?.peak_height_meters ?? null}
+                      onVolumeCalculated={() => {
+                        fetchTabDetails('reconstructions');
+                        fetchSummary();
+                      }}
+                    />
                   </div>
 
                   <div className="p-3 bg-white border-t border-[#E2E9E4] flex items-center justify-between text-[11px] text-slate-500">
@@ -1225,7 +1361,11 @@ export const FarmerDashboard: React.FC = () => {
                       <div className="flex justify-between">
                         <span className="text-slate-500">Scale Factor:</span>
                         <span className="font-bold text-[#172B22]">
-                          {latestRecon ? '1.000 (Target Marker Calibrated)' : 'Standard 1:1 Metric Datum'}
+                          {latestRecon?.scale_factor
+                            ? `${latestRecon.scale_factor.toFixed(4)} (Marker Calibrated)`
+                            : (latestRecon?.scale_status === 'VALIDATED'
+                              ? '1.0000 (Validated)'
+                              : 'Uncalibrated (SfM Scale)')}
                         </span>
                       </div>
                     </div>
@@ -1351,6 +1491,96 @@ export const FarmerDashboard: React.FC = () => {
                   </table>
                 </div>
               </div>
+
+              {/* Metric Scale Calibration Modal */}
+              {showScaleModal && (
+                <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                      <div className="flex items-center gap-2">
+                        <div className="p-2 bg-emerald-100 text-emerald-800 rounded-lg">
+                          <Ruler className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <h3 className="font-bold text-base text-slate-900">Calibrate Metric Scale</h3>
+                          <p className="text-xs text-slate-500">Multi-View Ground Reference Markers</p>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => setShowScaleModal(false)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-3 text-xs">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Marker A ID</label>
+                          <input
+                            type="number"
+                            value={scaleMarkerA}
+                            onChange={(e) => setScaleMarkerA(e.target.value)}
+                            className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono focus:ring-1 focus:ring-emerald-500 outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Marker B ID</label>
+                          <input
+                            type="number"
+                            value={scaleMarkerB}
+                            onChange={(e) => setScaleMarkerB(e.target.value)}
+                            className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono focus:ring-1 focus:ring-emerald-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Physical Reference Distance (m)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={scaleTargetDist}
+                          onChange={(e) => setScaleTargetDist(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono focus:ring-1 focus:ring-emerald-500 outline-none"
+                          placeholder="1.0"
+                        />
+                        <span className="text-[10px] text-slate-400 mt-0.5 block">Exact measured separation between marker centers in meters</span>
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Fiducial Dictionary</label>
+                        <select
+                          value={scaleDict}
+                          onChange={(e) => setScaleDict(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono focus:ring-1 focus:ring-emerald-500 outline-none text-xs"
+                        >
+                          <option value="DICT_APRILTAG_36h11">AprilTag 36h11 (Recommended)</option>
+                          <option value="DICT_4X4_50">ArUco 4x4_50</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                      <button
+                        onClick={() => setShowScaleModal(false)}
+                        className="px-3.5 py-2 rounded-xl text-slate-600 hover:bg-slate-100 text-xs font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={handleCalibrateScale}
+                        disabled={isCalibratingScale}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm disabled:opacity-60 cursor-pointer"
+                      >
+                        {isCalibratingScale && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                        <span>{isCalibratingScale ? 'Calibrating...' : 'Run Scale Calibration'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
             </div>
           )}

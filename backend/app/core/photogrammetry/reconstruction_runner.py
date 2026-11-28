@@ -16,6 +16,7 @@ Guaranteed scientific principles:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import json
 import uuid
 import asyncio
@@ -120,6 +121,15 @@ def _run_sync_pipeline(
     # 3. Stage 3b: Open3D Point Cloud Processing & Surface Mesh (.glb)
     t_mesh_start = time.time()
     dense_ply_path = dense_result.dense_ply_path
+    if not dense_ply_path or not os.path.exists(dense_ply_path):
+        return {
+            "success": False,
+            "failed_stage": "DENSE_MVS",
+            "error_message": dense_result.error_message or "Dense point cloud file missing.",
+            "duration_seconds": time.time() - t0,
+            "sfm_result": sfm_result,
+            "dense_result": dense_result
+        }
     output_glb_path = os.path.join(output_dir, "heap_mesh.glb")
 
     mesh_service = Open3DMeshService()
@@ -202,10 +212,10 @@ def _run_sync_pipeline(
 
     if target_ply_for_alignment and os.path.exists(target_ply_for_alignment):
         try:
-            pcd = o3d.io.read_point_cloud(target_ply_for_alignment)
+            pcd = o3d.io.read_point_cloud(Path(target_ply_for_alignment))
             if len(pcd.points) >= 100:
                 aligned_pcd, R_align, z_ground, plane_diag = ROIVolumeService.align_ground_plane(pcd)
-                o3d.io.write_point_cloud(aligned_ply_path, aligned_pcd)
+                o3d.io.write_point_cloud(Path(aligned_ply_path), aligned_pcd)
 
                 pts_aligned = np.asarray(aligned_pcd.points)
                 topdown_info = ROIVolumeService.generate_topdown_ortho_preview(
@@ -361,17 +371,20 @@ async def run_reconstruction_job_async(
         sfm_res = pipeline_result["sfm_result"]
         dense_res = pipeline_result["dense_result"]
         mesh_res = pipeline_result["mesh_result"]
-        scale_res = pipeline_result.get("scale_result")
+        scale_res_raw = pipeline_result.get("scale_result")
+        scale_res: Optional[ScaleRecoveryResult] = (
+            scale_res_raw if isinstance(scale_res_raw, ScaleRecoveryResult) else None
+        )
         topdown_info = pipeline_result.get("topdown_info")
 
-        is_scaled = scale_res is not None and scale_res.success
+        is_scaled = bool(scale_res is not None and scale_res.success)
         record.job_status = ReconstructionJobStatus.COMPLETED_SCALED if is_scaled else ReconstructionJobStatus.COMPLETED_UNSCALED
         record.scale_status = "VALIDATED" if is_scaled else "UNSCALED"
         record.scale_recovered = is_scaled
         record.scale_method = f"Multi-View ArUco ({scale_dictionary_name})" if is_scaled else None
-        record.scale_factor = scale_res.scale_factor if is_scaled else None
-        record.scale_marker_distance_m = scale_res.target_distance_m if is_scaled else None
-        record.scale_validation_residual_percent = scale_res.validation_residual_percent if is_scaled else None
+        record.scale_factor = scale_res.scale_factor if (is_scaled and scale_res is not None) else None
+        record.scale_marker_distance_m = scale_res.target_distance_m if (is_scaled and scale_res is not None) else None
+        record.scale_validation_residual_percent = scale_res.validation_residual_percent if (is_scaled and scale_res is not None) else None
 
         # STRICT SCIENTIFIC GUARD: Volume and mass remain None until Stage 5 ROI selection
         record.volume_cubic_meters = None
@@ -477,10 +490,10 @@ async def calibrate_reconstruction_scale_async(
     topdown_info: Optional[Dict[str, Any]] = None
     if scale_res.success and os.path.exists(scaled_ply):
         try:
-            pcd = o3d.io.read_point_cloud(scaled_ply)
+            pcd = o3d.io.read_point_cloud(Path(scaled_ply))
             aligned_pcd, R_align, z_ground, plane_diag = ROIVolumeService.align_ground_plane(pcd)
             aligned_ply_path = os.path.join(output_dir, "dense_points_aligned.ply")
-            o3d.io.write_point_cloud(aligned_ply_path, aligned_pcd)
+            o3d.io.write_point_cloud(Path(aligned_ply_path), aligned_pcd)
 
             topdown_png_path = os.path.join(output_dir, "topdown_preview.png")
             pts_aligned = np.asarray(aligned_pcd.points)
@@ -599,9 +612,9 @@ async def compute_reconstruction_volume_async(
 
     if not os.path.exists(aligned_ply) and os.path.exists(scaled_ply):
         # Align ground plane on the fly
-        pcd = o3d.io.read_point_cloud(scaled_ply)
+        pcd = o3d.io.read_point_cloud(Path(scaled_ply))
         aligned_pcd, _, _, _ = ROIVolumeService.align_ground_plane(pcd)
-        o3d.io.write_point_cloud(aligned_ply, aligned_pcd)
+        o3d.io.write_point_cloud(Path(aligned_ply), aligned_pcd)
 
     if not os.path.exists(aligned_ply):
         return {"success": False, "error_message": f"Dense point cloud not found in {output_dir}"}
@@ -618,7 +631,7 @@ async def compute_reconstruction_volume_async(
             logger.warning("Could not load preview bounds: %s", exc)
 
     # Read point cloud coordinates
-    pcd = o3d.io.read_point_cloud(aligned_ply)
+    pcd = o3d.io.read_point_cloud(Path(aligned_ply))
     aligned_pts = np.asarray(pcd.points)
 
     # 3. Execute DEM Prismatic Volume Integration
@@ -667,6 +680,11 @@ async def compute_reconstruction_volume_async(
                 "bulk_density_calibrated": bulk_density_calibrated,
                 "estimated_mass_quintals": vol_result.get("estimated_mass_quintals"),
                 "grid_resolution_m": grid_res_m,
+                "cell_coverage_percentage": vol_result.get("cell_coverage_percentage"),
+                "total_roi_cells": vol_result.get("total_roi_cells"),
+                "initial_valid_cells": vol_result.get("initial_valid_cells"),
+                "interpolated_interior_cells": vol_result.get("interpolated_interior_cells"),
+                "valid_cells_integrated": vol_result.get("valid_cells_integrated"),
                 "fitted_base_plane": vol_result.get("fitted_base_plane")
             }
             with open(report_file, "w", encoding="utf-8") as rf:

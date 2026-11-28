@@ -19,6 +19,7 @@ Strict Scientific Guardrails:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import json
 import logging
 import time
@@ -484,9 +485,9 @@ class ScaleRecoveryService:
         if dense_ply_path and os.path.exists(dense_ply_path):
             scaled_ply_out = scaled_dense_ply_path or dense_ply_path.replace(".ply", "_scaled.ply")
             try:
-                pcd = o3d.io.read_point_cloud(dense_ply_path)
+                pcd = o3d.io.read_point_cloud(Path(dense_ply_path))
                 pcd.scale(scale_factor, center=np.array([0.0, 0.0, 0.0]))
-                o3d.io.write_point_cloud(scaled_ply_out, pcd)
+                o3d.io.write_point_cloud(Path(scaled_ply_out), pcd)
                 logger.info("Saved scaled dense point cloud to %s", scaled_ply_out)
             except Exception as exc:
                 logger.error("Failed to scale dense point cloud: %s", exc)
@@ -494,9 +495,9 @@ class ScaleRecoveryService:
         if mesh_glb_path and os.path.exists(mesh_glb_path):
             scaled_glb_out = scaled_mesh_glb_path or mesh_glb_path.replace(".glb", "_scaled.glb")
             try:
-                mesh = o3d.io.read_triangle_mesh(mesh_glb_path)
+                mesh = o3d.io.read_triangle_mesh(Path(mesh_glb_path))
                 mesh.scale(scale_factor, center=np.array([0.0, 0.0, 0.0]))
-                o3d.io.write_triangle_mesh(scaled_glb_out, mesh)
+                o3d.io.write_triangle_mesh(Path(scaled_glb_out), mesh)
                 logger.info("Saved scaled surface mesh to %s", scaled_glb_out)
             except Exception as exc:
                 logger.error("Failed to scale mesh glb: %s", exc)

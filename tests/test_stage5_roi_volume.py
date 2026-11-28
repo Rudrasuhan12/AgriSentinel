@@ -245,3 +245,52 @@ def test_scientific_mass_guards_and_validation_gates():
             aligned_pts=pts,
             roi_polygon=[[0, 0], [1, 1]]
         )
+
+
+def test_roi_interior_hole_interpolation_and_coverage():
+    """
+    Verify that when interior 0.02m DEM grid cells inside the ROI lack dense tie points
+    (e.g., textureless spots or occlusion holes), they are smoothly interpolated via 2D
+    linear interpolation without corrupting volume, while exterior cells outside the ROI
+    remain strictly excluded, and cell coverage percentage is logged.
+    """
+    np.random.seed(42)
+    # Generate points on a hemisphere heap
+    R_heap = 0.8
+    H_heap = 0.6
+    n_pts = 10000
+
+    r = np.random.uniform(0.0, R_heap, n_pts)
+    theta = np.random.uniform(0.0, 2 * np.pi, n_pts)
+    hx = r * np.cos(theta)
+    hy = r * np.sin(theta)
+    hz = H_heap * np.sqrt(np.maximum(0.0, 1.0 - (r / R_heap)**2))
+
+    # Artificially carve an interior hole near the peak: abs(x) < 0.15 and abs(y) < 0.15
+    hole_mask = (np.abs(hx) < 0.15) & (np.abs(hy) < 0.15)
+    hx_holed = hx[~hole_mask]
+    hy_holed = hy[~hole_mask]
+    hz_holed = hz[~hole_mask]
+
+    holed_pts = np.column_stack([hx_holed, hy_holed, hz_holed])
+
+    # ROI polygon bounding the circular base
+    angles = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    poly = [[float(0.80 * np.cos(a)), float(0.80 * np.sin(a))] for a in angles]
+
+    res = ROIVolumeService.compute_heap_roi_volume(
+        aligned_pts=holed_pts,
+        roi_polygon=poly,
+        grid_res_m=0.03,
+        bulk_density_calibrated=False
+    )
+
+    assert res["success"] is True
+    assert "cell_coverage_percentage" in res
+    # Coverage should be less than 100% due to the carved hole
+    assert res["cell_coverage_percentage"] < 98.0
+    assert res["interpolated_interior_cells"] > 0
+    # Verified volume should still be computed and close to hemisphere volume ~ (2/3)*pi*R^2*H
+    expected_vol = (2.0 / 3.0) * np.pi * (R_heap**2) * H_heap
+    actual_vol = res["volume_cubic_meters"]
+    assert abs(actual_vol - expected_vol) / expected_vol < 0.10

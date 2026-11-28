@@ -35,12 +35,12 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
   reconstructionId,
   meshGlbUrl,
   topdownPreviewUrl,
-  jobStatus = 'COMPLETED_VERIFIED',
-  scaleStatus = 'VALIDATED',
-  volumeM3 = 14.82,
-  massQuintals = 85.66,
-  footprintAreaSqm = 22.4,
-  peakHeightM = 1.64,
+  jobStatus = 'COMPLETED_UNSCALED',
+  scaleStatus = 'UNSCALED',
+  volumeM3 = null,
+  massQuintals = null,
+  footprintAreaSqm = null,
+  peakHeightM = null,
   onVolumeCalculated
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -242,16 +242,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
     }
 
     if (!meshGlbUrl) {
-      // Build a clean demo mesh if no specific GLB URL is provided
-      const geo = new THREE.ConeGeometry(1.6, 1.4, 32, 16);
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0x3d6b4f,
-        roughness: 0.7,
-        wireframe: viewMode === 'wireframe'
-      });
-      const cone = new THREE.Mesh(geo, mat);
-      cone.position.y = 0.7;
-      group.add(cone);
+      setIsLoadingMesh(false);
       return;
     }
 

@@ -33,6 +33,8 @@ export interface AuditMission {
   moisture_percent: number;
   rmse_vertical_cm: number;
   point_cloud_count: number;
+  mesh_glb_url?: string;
+  mesh_scaled_glb_url?: string;
   validation_status: 'APPROVED' | 'UNDER_REVIEW' | 'RECALIBRATION_REQUESTED' | 'REJECTED';
   inspecting_officer: string;
   verified_at: string | null;

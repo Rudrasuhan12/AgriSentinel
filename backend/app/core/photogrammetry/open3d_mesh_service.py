@@ -13,6 +13,7 @@ Guaranteed scientific principles:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import logging
 from dataclasses import dataclass
 from typing import Optional, Tuple, Dict, Any
@@ -100,7 +101,7 @@ class Open3DMeshService:
 
         try:
             logger.info("Loading dense point cloud from: %s", dense_ply_path)
-            pcd = o3d.io.read_point_cloud(dense_ply_path)
+            pcd = o3d.io.read_point_cloud(Path(dense_ply_path))
             raw_count = len(pcd.points)
 
             if raw_count < 10:
