@@ -40,7 +40,8 @@ class Settings(BaseSettings):
     CORS_ORIGINS: Any = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
-        "http://localhost:3000"
+        "http://localhost:3000",
+        "https://agri-sentinel-drone.vercel.app"
     ]
 
     @field_validator("CORS_ORIGINS", mode="after")
