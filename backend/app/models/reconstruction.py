@@ -26,6 +26,7 @@ class ReconstructionJobStatus(str, enum.Enum):
     SCALE_CALIBRATION = "SCALE_CALIBRATION"
     COMPLETED_SCALED = "COMPLETED_SCALED"
     COMPUTING_VOLUME = "COMPUTING_VOLUME"
+    COMPLETED_VERIFIED = "COMPLETED_VERIFIED"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
 
@@ -60,7 +61,10 @@ class HeapReconstruction(Base):
     # Volumetric & Mass (Nullable if scale not recovered or processing failed)
     volume_cubic_meters: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     bulk_density_kg_per_m3: Mapped[float] = mapped_column(Float, default=578.0)  # Standard Swarna paddy density
+    bulk_density_calibrated: Mapped[bool] = mapped_column(Boolean, default=False)
     estimated_mass_quintals: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    footprint_area_sqm: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    heap_height_max_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     # Photogrammetry Statistics & Counts
     total_images_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -93,6 +97,9 @@ class HeapReconstruction(Base):
 
     # Boundary & ROI Selection
     roi_polygon_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    roi_validated: Mapped[bool] = mapped_column(Boolean, default=False)
+    topdown_preview_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    topdown_preview_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

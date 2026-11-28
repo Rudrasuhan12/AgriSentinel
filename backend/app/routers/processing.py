@@ -18,9 +18,11 @@ from app.models.reconstruction import HeapReconstruction, ReconstructionJobStatu
 from app.models.certificate import YieldCertificate, CertificateStatus
 from app.core.dependencies import get_current_user
 from app.core.photogrammetry.photogrammetry_pipeline import photogrammetry_engine
+from pydantic import BaseModel, Field
 from app.core.photogrammetry.reconstruction_runner import (
     run_reconstruction_job_async,
-    calibrate_reconstruction_scale_async
+    calibrate_reconstruction_scale_async,
+    compute_reconstruction_volume_async
 )
 from app.ml.infer import paddy_inference_service
 from app.config import settings
@@ -203,6 +205,60 @@ async def calibrate_reconstruction_scale_endpoint(
     return res
 
 
+class ROIComputeVolumeRequest(BaseModel):
+    roi_polygon: List[Any] = Field(..., min_length=3, description="List of >=3 2D points [x, y] or [{'x': x, 'y': y}]")
+    is_pixel_coords: bool = Field(default=True, description="Whether coordinates are pixel coordinates from topdown preview")
+    grid_res_m: float = Field(default=0.02, gt=0.0, le=0.5, description="DEM raster grid resolution in meters")
+    bulk_density_kg_m3: float = Field(default=578.0, gt=300.0, lt=900.0, description="Paddy bulk density (default Swarna 578.0 kg/m3)")
+    bulk_density_calibrated: bool = Field(default=False, description="Whether bulk density is experimentally calibrated")
+
+
+@router.post("/reconstruction/{reconstruction_id}/compute-volume")
+async def compute_reconstruction_volume_endpoint(
+    reconstruction_id: uuid.UUID,
+    payload: ROIComputeVolumeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Executes Stage 5 manual ROI boundary cropping and verified DEM volumetric integration.
+    Strictly gates execution:
+    - Rejects if scale_status != 'VALIDATED' (HTTP 400).
+    - Rejects if roi_polygon < 3 vertices or encloses insufficient density (< 50 pts).
+    - Only validates mass (quintals) when bulk_density_calibrated == True.
+    """
+    # Normalize polygon format to [[x, y], ...]
+    raw_poly = payload.roi_polygon
+    if len(raw_poly) < 3:
+        raise HTTPException(status_code=400, detail="ROI polygon must contain at least 3 vertices.")
+
+    normalized_poly: List[List[float]] = []
+    for pt in raw_poly:
+        if isinstance(pt, dict):
+            normalized_poly.append([float(pt.get("x", 0.0)), float(pt.get("y", 0.0))])
+        elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            normalized_poly.append([float(pt[0]), float(pt[1])])
+        else:
+            raise HTTPException(status_code=400, detail=f"Invalid point format in ROI polygon: {pt}")
+
+    result = await compute_reconstruction_volume_async(
+        reconstruction_id=reconstruction_id,
+        roi_polygon=normalized_poly,
+        is_pixel_coords=payload.is_pixel_coords,
+        grid_res_m=payload.grid_res_m,
+        bulk_density_kg_m3=payload.bulk_density_kg_m3,
+        bulk_density_calibrated=payload.bulk_density_calibrated
+    )
+
+    if not result.get("success"):
+        raise HTTPException(
+            status_code=400,
+            detail=result.get("error_message", "Failed to compute ROI volume.")
+        )
+
+    return result
+
+
 @router.get("/reconstruction/{reconstruction_id}/status")
 async def get_reconstruction_job_status(
     reconstruction_id: uuid.UUID,
@@ -248,13 +304,22 @@ async def get_reconstruction_job_status(
             "dense_points_ply_url": recon.dense_points_ply_url,
             "dense_points_scaled_ply_url": recon.dense_points_scaled_ply_url,
             "mesh_glb_url": recon.mesh_glb_url,
-            "mesh_scaled_glb_url": recon.mesh_scaled_glb_url
+            "mesh_scaled_glb_url": recon.mesh_scaled_glb_url,
+            "topdown_preview_url": recon.topdown_preview_url
         },
         "scientific_guards": {
             "scale_recovered": recon.scale_recovered,
             "volume_cubic_meters": recon.volume_cubic_meters,
             "estimated_mass_quintals": recon.estimated_mass_quintals,
-            "disclaimer": "Stage 4 metric scale recovers physical dimensions (meters). Crop volume (m3) and mass (quintals) are strictly withheld until Stage 5 manual heap ROI boundary selection."
+            "footprint_area_sqm": recon.footprint_area_sqm,
+            "heap_height_max_m": recon.heap_height_max_m,
+            "bulk_density_calibrated": recon.bulk_density_calibrated,
+            "roi_validated": recon.roi_validated,
+            "disclaimer": (
+                "Verified DEM Volume: Derived strictly from ground-aligned scaled point cloud inside validated ROI boundary."
+                if recon.roi_validated and recon.scale_status == "VALIDATED"
+                else "Unverified: Metric volume requires validated Stage 4 scale and Stage 5 manual heap boundary selection."
+            )
         }
     }
 

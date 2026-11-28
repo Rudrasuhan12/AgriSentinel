@@ -27,14 +27,14 @@ async def init_db_tables():
 
         # Heap reconstruction real photogrammetry schema migration
         # Ensure new enum values exist
-        for new_val in ['SPARSE_SFM', 'DENSE_MVS', 'MESH_EXPORT', 'COMPLETED_UNSCALED', 'COMPLETED_SCALED']:
+        for new_val in ['SPARSE_SFM', 'DENSE_MVS', 'MESH_EXPORT', 'COMPLETED_UNSCALED', 'COMPLETED_SCALED', 'COMPLETED_VERIFIED']:
             try:
                 await conn.execute(text(f"ALTER TYPE reconstruction_job_status_enum ADD VALUE IF NOT EXISTS '{new_val}';"))
             except Exception as e:
                 pass
 
         recon_migrations = [
-            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'reconstruction_job_status_enum') THEN CREATE TYPE reconstruction_job_status_enum AS ENUM ('PENDING', 'QUEUED', 'EXTRACTING_FEATURES', 'SPARSE_SFM', 'SPARSE_RECONSTRUCTION', 'DENSE_MVS', 'DENSE_STEREO', 'MESH_EXPORT', 'COMPLETED_UNSCALED', 'SCALE_CALIBRATION', 'COMPLETED_SCALED', 'COMPUTING_VOLUME', 'COMPLETED', 'FAILED'); END IF; END $$;",
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'reconstruction_job_status_enum') THEN CREATE TYPE reconstruction_job_status_enum AS ENUM ('PENDING', 'QUEUED', 'EXTRACTING_FEATURES', 'SPARSE_SFM', 'SPARSE_RECONSTRUCTION', 'DENSE_MVS', 'DENSE_STEREO', 'MESH_EXPORT', 'COMPLETED_UNSCALED', 'SCALE_CALIBRATION', 'COMPLETED_SCALED', 'COMPUTING_VOLUME', 'COMPLETED_VERIFIED', 'COMPLETED', 'FAILED'); END IF; END $$;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS job_status reconstruction_job_status_enum DEFAULT 'COMPLETED';",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS pipeline_engine VARCHAR(100) DEFAULT 'PyCOLMAP + Open3D';",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS error_message TEXT;",
@@ -64,6 +64,12 @@ async def init_db_tables():
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS mesh_scaled_glb_path TEXT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS mesh_scaled_glb_url TEXT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS roi_polygon_json TEXT;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS roi_validated BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS bulk_density_calibrated BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS footprint_area_sqm FLOAT;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS heap_height_max_m FLOAT;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS topdown_preview_path TEXT;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS topdown_preview_url TEXT;",
             "ALTER TABLE heap_reconstructions ALTER COLUMN volume_cubic_meters DROP NOT NULL;",
             "ALTER TABLE heap_reconstructions ALTER COLUMN estimated_mass_quintals DROP NOT NULL;"
         ]
