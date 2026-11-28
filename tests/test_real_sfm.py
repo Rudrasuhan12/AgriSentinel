@@ -10,7 +10,8 @@ import pytest
 import numpy as np
 from PIL import Image
 
-import pycolmap
+from typing import Any
+import pycolmap  # type: ignore
 from app.models.reconstruction import ReconstructionJobStatus
 from app.core.photogrammetry.real_photogrammetry_engine import (
     parse_camera_intrinsics_prior,
@@ -90,6 +91,7 @@ def test_real_sparse_sfm_failure_single_image():
         assert result.aligned_images_count == 0
         assert result.sparse_points_count == 0
         assert result.point_cloud_ply_path is None
+        assert result.error_message is not None
         assert "at least 2" in result.error_message
 
 

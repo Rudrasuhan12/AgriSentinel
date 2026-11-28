@@ -21,8 +21,9 @@ from typing import Optional, List, Dict, Tuple, Any
 
 from PIL import Image, ExifTags
 
+pycolmap: Any = None
 try:
-    import pycolmap
+    import pycolmap  # type: ignore
 except ImportError:
     pycolmap = None
 
