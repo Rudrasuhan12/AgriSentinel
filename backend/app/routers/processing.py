@@ -18,7 +18,10 @@ from app.models.reconstruction import HeapReconstruction, ReconstructionJobStatu
 from app.models.certificate import YieldCertificate, CertificateStatus
 from app.core.dependencies import get_current_user
 from app.core.photogrammetry.photogrammetry_pipeline import photogrammetry_engine
-from app.core.photogrammetry.reconstruction_runner import run_reconstruction_job_async
+from app.core.photogrammetry.reconstruction_runner import (
+    run_reconstruction_job_async,
+    calibrate_reconstruction_scale_async
+)
 from app.ml.infer import paddy_inference_service
 from app.config import settings
 
@@ -54,13 +57,22 @@ async def process_canopy_segmentation(
 @router.post("/reconstruction/start", status_code=status.HTTP_202_ACCEPTED)
 async def start_photogrammetric_reconstruction_job(
     survey_id: uuid.UUID = Form(...),
+    scale_marker_id_a: Optional[int] = Form(None),
+    scale_marker_id_b: Optional[int] = Form(None),
+    scale_target_distance_m: Optional[float] = Form(None),
+    scale_check_marker_id_a: Optional[int] = Form(None),
+    scale_check_marker_id_b: Optional[int] = Form(None),
+    scale_check_distance_m: Optional[float] = Form(None),
+    scale_marker_size_m: Optional[float] = Form(None),
+    scale_dictionary_name: str = Form("DICT_APRILTAG_36h11"),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Starts an asynchronous real photogrammetry reconstruction job (Stages 2 & 3).
-    Chains PyCOLMAP Structure-from-Motion, CUDA dense stereo (RTX 4060), and Open3D surface meshing.
+    Starts an asynchronous real photogrammetry reconstruction job (Stages 2, 3 & 4).
+    Chains PyCOLMAP Structure-from-Motion, CUDA dense stereo (RTX 4060), Open3D surface meshing,
+    and optional multi-view metric scale calibration.
     Runs in a dedicated background worker to keep the FastAPI event loop unblocked.
     """
     stmt = (
@@ -121,7 +133,15 @@ async def start_photogrammetric_reconstruction_job(
         survey_id=survey_id,
         image_paths=image_paths,
         max_image_size=getattr(settings, "COLMAP_MAX_IMAGE_SIZE", 2000),
-        cache_size_gb=getattr(settings, "COLMAP_CACHE_SIZE_GB", 8)
+        cache_size_gb=getattr(settings, "COLMAP_CACHE_SIZE_GB", 8),
+        scale_marker_id_a=scale_marker_id_a,
+        scale_marker_id_b=scale_marker_id_b,
+        scale_target_distance_m=scale_target_distance_m,
+        scale_check_marker_id_a=scale_check_marker_id_a,
+        scale_check_marker_id_b=scale_check_marker_id_b,
+        scale_check_distance_m=scale_check_distance_m,
+        scale_marker_size_m=scale_marker_size_m,
+        scale_dictionary_name=scale_dictionary_name
     )
 
     return {
@@ -131,6 +151,56 @@ async def start_photogrammetric_reconstruction_job(
         "total_images": len(image_paths),
         "message": "Reconstruction job queued. Heavy CUDA/Open3D compute dispatched asynchronously."
     }
+
+
+@router.post("/reconstruction/{reconstruction_id}/calibrate-scale")
+async def calibrate_reconstruction_scale_endpoint(
+    reconstruction_id: uuid.UUID,
+    marker_id_a: int = Form(0),
+    marker_id_b: int = Form(1),
+    target_distance_m: float = Form(..., gt=0.0),
+    check_marker_id_a: Optional[int] = Form(None),
+    check_marker_id_b: Optional[int] = Form(None),
+    check_distance_m: Optional[float] = Form(None),
+    marker_size_m: Optional[float] = Form(None),
+    dictionary_name: str = Form("DICT_APRILTAG_36h11"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Executes post-hoc metric scale calibration on an existing reconstruction scan.
+    Triangulates markers across aligned multi-view images, cross-validates against ground truth,
+    and uniformly scales point cloud and surface mesh outputs.
+    """
+    stmt = (
+        select(HeapReconstruction)
+        .options(selectinload(HeapReconstruction.survey))
+        .where(HeapReconstruction.id == reconstruction_id)
+    )
+    res = await db.execute(stmt)
+    recon = res.scalar_one_or_none()
+    if not recon:
+        raise HTTPException(status_code=404, detail="Reconstruction record not found.")
+
+    res = await calibrate_reconstruction_scale_async(
+        reconstruction_id=reconstruction_id,
+        marker_id_a=marker_id_a,
+        marker_id_b=marker_id_b,
+        target_distance_m=target_distance_m,
+        check_marker_id_a=check_marker_id_a,
+        check_marker_id_b=check_marker_id_b,
+        check_distance_m=check_distance_m,
+        marker_size_m=marker_size_m,
+        dictionary_name=dictionary_name
+    )
+
+    if not res["success"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Metric scale calibration failed: {res.get('error_message')}"
+        )
+
+    return res
 
 
 @router.get("/reconstruction/{reconstruction_id}/status")
@@ -158,6 +228,9 @@ async def get_reconstruction_job_status(
         "survey_id": str(recon.survey_id),
         "job_status": recon.job_status,
         "scale_status": recon.scale_status,
+        "scale_factor": recon.scale_factor,
+        "scale_marker_distance_m": recon.scale_marker_distance_m,
+        "scale_validation_residual_percent": recon.scale_validation_residual_percent,
         "error_message": recon.error_message,
         "counts": {
             "total_images": recon.total_images_count,
@@ -173,13 +246,15 @@ async def get_reconstruction_job_status(
         "artifacts": {
             "sparse_points_ply_url": recon.point_cloud_ply_url,
             "dense_points_ply_url": recon.dense_points_ply_url,
-            "mesh_glb_url": recon.mesh_glb_url
+            "dense_points_scaled_ply_url": recon.dense_points_scaled_ply_url,
+            "mesh_glb_url": recon.mesh_glb_url,
+            "mesh_scaled_glb_url": recon.mesh_scaled_glb_url
         },
         "scientific_guards": {
             "scale_recovered": recon.scale_recovered,
             "volume_cubic_meters": recon.volume_cubic_meters,
             "estimated_mass_quintals": recon.estimated_mass_quintals,
-            "disclaimer": "Stage 3 reconstruction is unscaled. Metric volume and weight require Stage 4-5 calibrated scale recovery and manual heap boundary isolation."
+            "disclaimer": "Stage 4 metric scale recovers physical dimensions (meters). Crop volume (m3) and mass (quintals) are strictly withheld until Stage 5 manual heap ROI boundary selection."
         }
     }
 

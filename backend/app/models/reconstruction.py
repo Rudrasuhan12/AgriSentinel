@@ -24,6 +24,7 @@ class ReconstructionJobStatus(str, enum.Enum):
     MESH_EXPORT = "MESH_EXPORT"
     COMPLETED_UNSCALED = "COMPLETED_UNSCALED"
     SCALE_CALIBRATION = "SCALE_CALIBRATION"
+    COMPLETED_SCALED = "COMPLETED_SCALED"
     COMPUTING_VOLUME = "COMPUTING_VOLUME"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
@@ -53,6 +54,8 @@ class HeapReconstruction(Base):
     scale_status: Mapped[str] = mapped_column(String(50), default="UNSCALED")
     scale_method: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     scale_factor: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    scale_marker_distance_m: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    scale_validation_residual_percent: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     # Volumetric & Mass (Nullable if scale not recovered or processing failed)
     volume_cubic_meters: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -82,6 +85,10 @@ class HeapReconstruction(Base):
     dense_points_ply_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     mesh_glb_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     mesh_glb_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    dense_points_scaled_ply_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    dense_points_scaled_ply_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    mesh_scaled_glb_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    mesh_scaled_glb_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     mesh_point_cloud_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Backward compatibility
 
     # Boundary & ROI Selection
