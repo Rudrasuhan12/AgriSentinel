@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     UPLOAD_DIR: str = "uploads"
     MOCK_OTP_CODE: str = "123456"
 
+    # Photogrammetry & Dense MVS
+    COLMAP_BIN_PATH: str = r"C:\Users\rudra\colmap\COLMAP.bat"
+    COLMAP_MAX_IMAGE_SIZE: int = 2000
+    COLMAP_CACHE_SIZE_GB: int = 8
+
     # Copernicus Data Space Ecosystem (Sentinel-2 L2A) Integration
     COPERNICUS_CLIENT_ID: str = ""
     COPERNICUS_CLIENT_SECRET: str = ""

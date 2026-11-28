@@ -4,8 +4,8 @@ import cv2
 import hashlib
 from datetime import datetime, timezone
 import numpy as np
-from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from typing import Optional, List, Dict, Any
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,10 +14,11 @@ from app.database import get_db
 from app.models.user import User, UserRole
 from app.models.parcel import FarmerParcel
 from app.models.survey import UAVSurvey, SurveyImage
-from app.models.reconstruction import HeapReconstruction
+from app.models.reconstruction import HeapReconstruction, ReconstructionJobStatus
 from app.models.certificate import YieldCertificate, CertificateStatus
 from app.core.dependencies import get_current_user
 from app.core.photogrammetry.photogrammetry_pipeline import photogrammetry_engine
+from app.core.photogrammetry.reconstruction_runner import run_reconstruction_job_async
 from app.ml.infer import paddy_inference_service
 from app.config import settings
 
@@ -48,6 +49,139 @@ async def process_canopy_segmentation(
     result = paddy_inference_service.predict_canopy(img_bgr)
     result["filename"] = file.filename
     return result
+
+
+@router.post("/reconstruction/start", status_code=status.HTTP_202_ACCEPTED)
+async def start_photogrammetric_reconstruction_job(
+    survey_id: uuid.UUID = Form(...),
+    background_tasks: BackgroundTasks = BackgroundTasks(),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Starts an asynchronous real photogrammetry reconstruction job (Stages 2 & 3).
+    Chains PyCOLMAP Structure-from-Motion, CUDA dense stereo (RTX 4060), and Open3D surface meshing.
+    Runs in a dedicated background worker to keep the FastAPI event loop unblocked.
+    """
+    stmt = (
+        select(UAVSurvey)
+        .options(selectinload(UAVSurvey.parcel))
+        .where(UAVSurvey.id == survey_id)
+    )
+    res = await db.execute(stmt)
+    survey = res.scalar_one_or_none()
+    if not survey:
+        raise HTTPException(status_code=404, detail="Survey mission not found.")
+
+    if survey.parcel and survey.parcel.farmer_id != current_user.id:
+        if current_user.role not in [UserRole.ADMIN, UserRole.GOVERNMENT_OFFICIAL] and settings.ENVIRONMENT != "development":
+            raise HTTPException(status_code=403, detail="Survey mission belongs to another farmer.")
+
+    stmt_imgs = select(SurveyImage).where(SurveyImage.survey_id == survey_id, SurveyImage.is_valid == True)
+    res_imgs = await db.execute(stmt_imgs)
+    images = res_imgs.scalars().all()
+    image_paths = [img.file_path for img in images if os.path.exists(img.file_path)]
+
+    if len(image_paths) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Reconstruction requires at least 2 valid survey photographs. Found {len(image_paths)}."
+        )
+
+    # Check for existing reconstruction or create new one
+    stmt_existing = select(HeapReconstruction).where(HeapReconstruction.survey_id == survey_id)
+    res_existing = await db.execute(stmt_existing)
+    db_record = res_existing.scalar_one_or_none()
+
+    if db_record:
+        db_record.job_status = ReconstructionJobStatus.QUEUED
+        db_record.error_message = None
+        db_record.scale_status = "UNSCALED"
+        db_record.volume_cubic_meters = None
+        db_record.estimated_mass_quintals = None
+    else:
+        db_record = HeapReconstruction(
+            survey_id=survey_id,
+            job_status=ReconstructionJobStatus.QUEUED,
+            scale_status="UNSCALED",
+            pipeline_engine="PyCOLMAP 4.2.1 + COLMAP CUDA + Open3D",
+            total_images_count=len(image_paths),
+            volume_cubic_meters=None,
+            estimated_mass_quintals=None
+        )
+        db.add(db_record)
+
+    await db.commit()
+    await db.refresh(db_record)
+
+    # Dispatch to background task worker
+    background_tasks.add_task(
+        run_reconstruction_job_async,
+        reconstruction_id=db_record.id,
+        survey_id=survey_id,
+        image_paths=image_paths,
+        max_image_size=getattr(settings, "COLMAP_MAX_IMAGE_SIZE", 2000),
+        cache_size_gb=getattr(settings, "COLMAP_CACHE_SIZE_GB", 8)
+    )
+
+    return {
+        "reconstruction_id": str(db_record.id),
+        "survey_id": str(survey_id),
+        "job_status": db_record.job_status,
+        "total_images": len(image_paths),
+        "message": "Reconstruction job queued. Heavy CUDA/Open3D compute dispatched asynchronously."
+    }
+
+
+@router.get("/reconstruction/{reconstruction_id}/status")
+async def get_reconstruction_job_status(
+    reconstruction_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Polls the real-time status of a photogrammetry reconstruction job.
+    Returns status progression, point counts, camera alignment, and artifact URLs.
+    """
+    stmt = (
+        select(HeapReconstruction)
+        .options(selectinload(HeapReconstruction.survey))
+        .where(HeapReconstruction.id == reconstruction_id)
+    )
+    res = await db.execute(stmt)
+    recon = res.scalar_one_or_none()
+    if not recon:
+        raise HTTPException(status_code=404, detail="Reconstruction record not found.")
+
+    return {
+        "reconstruction_id": str(recon.id),
+        "survey_id": str(recon.survey_id),
+        "job_status": recon.job_status,
+        "scale_status": recon.scale_status,
+        "error_message": recon.error_message,
+        "counts": {
+            "total_images": recon.total_images_count,
+            "aligned_images": recon.aligned_images_count,
+            "sparse_points": recon.sparse_points_count,
+            "dense_points": recon.dense_points_count,
+            "mesh_vertices": recon.mesh_vertex_count,
+            "mesh_faces": recon.mesh_face_count,
+        },
+        "reprojection_error_px": recon.reprojection_error_px,
+        "camera_model": recon.camera_model,
+        "calibrated_focal_length_px": recon.calibrated_focal_length_px,
+        "artifacts": {
+            "sparse_points_ply_url": recon.point_cloud_ply_url,
+            "dense_points_ply_url": recon.dense_points_ply_url,
+            "mesh_glb_url": recon.mesh_glb_url
+        },
+        "scientific_guards": {
+            "scale_recovered": recon.scale_recovered,
+            "volume_cubic_meters": recon.volume_cubic_meters,
+            "estimated_mass_quintals": recon.estimated_mass_quintals,
+            "disclaimer": "Stage 3 reconstruction is unscaled. Metric volume and weight require Stage 4-5 calibrated scale recovery and manual heap boundary isolation."
+        }
+    }
 
 
 @router.post("/reconstruction")

@@ -17,8 +17,12 @@ class ReconstructionJobStatus(str, enum.Enum):
     PENDING = "PENDING"
     QUEUED = "QUEUED"
     EXTRACTING_FEATURES = "EXTRACTING_FEATURES"
+    SPARSE_SFM = "SPARSE_SFM"
     SPARSE_RECONSTRUCTION = "SPARSE_RECONSTRUCTION"
+    DENSE_MVS = "DENSE_MVS"
     DENSE_STEREO = "DENSE_STEREO"
+    MESH_EXPORT = "MESH_EXPORT"
+    COMPLETED_UNSCALED = "COMPLETED_UNSCALED"
     SCALE_CALIBRATION = "SCALE_CALIBRATION"
     COMPUTING_VOLUME = "COMPUTING_VOLUME"
     COMPLETED = "COMPLETED"
@@ -46,6 +50,7 @@ class HeapReconstruction(Base):
 
     # Metric Scale Recovery (Mandatory for Volume)
     scale_recovered: Mapped[bool] = mapped_column(Boolean, default=False)
+    scale_status: Mapped[str] = mapped_column(String(50), default="UNSCALED")
     scale_method: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     scale_factor: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
@@ -59,6 +64,8 @@ class HeapReconstruction(Base):
     aligned_images_count: Mapped[int] = mapped_column(Integer, default=0)
     sparse_points_count: Mapped[int] = mapped_column(Integer, default=0)
     dense_points_count: Mapped[int] = mapped_column(Integer, default=0)
+    mesh_vertex_count: Mapped[int] = mapped_column(Integer, default=0)
+    mesh_face_count: Mapped[int] = mapped_column(Integer, default=0)
     point_cloud_count: Mapped[int] = mapped_column(Integer, default=0)  # Backward compatibility
     reprojection_error_px: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     rmse_vertical_cm: Mapped[float] = mapped_column(Float, default=1.4)
@@ -71,6 +78,8 @@ class HeapReconstruction(Base):
     # File Artifact Storage Paths & URLs
     point_cloud_ply_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     point_cloud_ply_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    dense_points_ply_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    dense_points_ply_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     mesh_glb_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     mesh_glb_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     mesh_point_cloud_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Backward compatibility

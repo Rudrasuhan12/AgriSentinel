@@ -26,23 +26,35 @@ async def init_db_tables():
             print(f"[BOOTSTRAP] Notice on user columns: {e}")
 
         # Heap reconstruction real photogrammetry schema migration
+        # Ensure new enum values exist
+        for new_val in ['SPARSE_SFM', 'DENSE_MVS', 'MESH_EXPORT', 'COMPLETED_UNSCALED']:
+            try:
+                await conn.execute(text(f"ALTER TYPE reconstruction_job_status_enum ADD VALUE IF NOT EXISTS '{new_val}';"))
+            except Exception as e:
+                pass
+
         recon_migrations = [
-            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'reconstruction_job_status_enum') THEN CREATE TYPE reconstruction_job_status_enum AS ENUM ('PENDING', 'QUEUED', 'EXTRACTING_FEATURES', 'SPARSE_RECONSTRUCTION', 'DENSE_STEREO', 'SCALE_CALIBRATION', 'COMPUTING_VOLUME', 'COMPLETED', 'FAILED'); END IF; END $$;",
+            "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'reconstruction_job_status_enum') THEN CREATE TYPE reconstruction_job_status_enum AS ENUM ('PENDING', 'QUEUED', 'EXTRACTING_FEATURES', 'SPARSE_SFM', 'SPARSE_RECONSTRUCTION', 'DENSE_MVS', 'DENSE_STEREO', 'MESH_EXPORT', 'COMPLETED_UNSCALED', 'SCALE_CALIBRATION', 'COMPUTING_VOLUME', 'COMPLETED', 'FAILED'); END IF; END $$;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS job_status reconstruction_job_status_enum DEFAULT 'COMPLETED';",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS pipeline_engine VARCHAR(100) DEFAULT 'PyCOLMAP + Open3D';",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS error_message TEXT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS scale_recovered BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS scale_status VARCHAR(50) DEFAULT 'UNSCALED';",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS scale_method VARCHAR(100);",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS scale_factor FLOAT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS total_images_count INTEGER DEFAULT 0;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS aligned_images_count INTEGER DEFAULT 0;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS sparse_points_count INTEGER DEFAULT 0;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS dense_points_count INTEGER DEFAULT 0;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS mesh_vertex_count INTEGER DEFAULT 0;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS mesh_face_count INTEGER DEFAULT 0;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS reprojection_error_px FLOAT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS camera_model VARCHAR(100);",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS calibrated_focal_length_px FLOAT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS point_cloud_ply_path TEXT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS point_cloud_ply_url TEXT;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS dense_points_ply_path TEXT;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS dense_points_ply_url TEXT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS mesh_glb_path TEXT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS mesh_glb_url TEXT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS roi_polygon_json TEXT;",
