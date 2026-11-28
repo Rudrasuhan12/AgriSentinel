@@ -1,13 +1,20 @@
 {
   "python.defaultInterpreterPath": "${workspaceFolder}/backend/.venv/Scripts/python.exe",
   "python.analysis.extraPaths": [
-    "${workspaceFolder}/backend"
+    "${workspaceFolder}/backend",
+    "${workspaceFolder}/backend/.venv/Lib/site-packages",
+    "${workspaceFolder}/typings"
   ],
   "python.autoComplete.extraPaths": [
-    "${workspaceFolder}/backend"
+    "${workspaceFolder}/backend",
+    "${workspaceFolder}/backend/.venv/Lib/site-packages",
+    "${workspaceFolder}/typings"
   ],
+  "python.analysis.stubPath": "${workspaceFolder}/typings",
   "pyrefly.python-interpreter-path": "${workspaceFolder}/backend/.venv/Scripts/python.exe",
   "pyrefly.search-path": [
-    "${workspaceFolder}/backend"
+    "${workspaceFolder}/backend",
+    "${workspaceFolder}/backend/.venv/Lib/site-packages",
+    "${workspaceFolder}/typings"
   ]
 }

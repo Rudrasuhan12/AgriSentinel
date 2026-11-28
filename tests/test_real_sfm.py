@@ -92,7 +92,7 @@ def test_real_sparse_sfm_failure_single_image():
         assert result.sparse_points_count == 0
         assert result.point_cloud_ply_path is None
         assert result.error_message is not None
-        assert "at least 2" in result.error_message
+        assert "at least 2" in (result.error_message or "")
 
 
 def test_real_sparse_sfm_failure_unalignable_images():
