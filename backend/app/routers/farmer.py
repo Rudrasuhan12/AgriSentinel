@@ -7,7 +7,7 @@ from sqlalchemy import select, func, desc, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from geoalchemy2.shape import to_shape, from_shape
-from shapely.geometry import shape, mapping, Polygon
+from shapely.geometry import shape, mapping, Polygon  # type: ignore[import-untyped]
 
 from app.database import get_db
 from app.models.user import User, UserRole
