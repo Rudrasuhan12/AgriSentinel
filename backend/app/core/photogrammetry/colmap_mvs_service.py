@@ -28,7 +28,7 @@ logger = logging.getLogger("agrisentinel.photogrammetry.dense_mvs")
 pycolmap: Any = None
 try:
     import pycolmap
-except ImportError:
+except (ImportError, RuntimeError, Exception):
     pycolmap = None
 
 

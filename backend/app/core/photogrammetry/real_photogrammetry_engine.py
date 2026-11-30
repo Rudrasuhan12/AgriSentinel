@@ -24,7 +24,7 @@ from PIL import Image, ExifTags
 pycolmap: Any = None
 try:
     import pycolmap  # type: ignore
-except ImportError:
+except (ImportError, RuntimeError, Exception):
     pycolmap = None
 
 from app.models.reconstruction import ReconstructionJobStatus

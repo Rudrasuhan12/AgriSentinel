@@ -131,3 +131,50 @@ def test_worker_cli_arguments():
     assert args_custom.max_runtime_minutes == 660.0
     assert args_custom.poll_interval == 5.0
 
+
+@pytest.mark.asyncio
+async def test_github_actions_dispatch_trigger(monkeypatch):
+    """Verifies that _trigger_github_actions_worker correctly builds and sends GitHub dispatch requests."""
+    from app.routers.processing import _trigger_github_actions_worker
+
+    captured_url = []
+    captured_headers = []
+    captured_json = []
+
+    class MockResponse:
+        status_code = 204
+        text = ""
+
+    class MockAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, json=None, headers=None):
+            captured_url.append(url)
+            captured_headers.append(headers)
+            captured_json.append(json)
+            return MockResponse()
+
+    import httpx
+    monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
+
+    await _trigger_github_actions_worker(
+        repo="Rudrasuhan12/AgriSentinel",
+        workflow_file="start-kaggle-gpu-worker.yml",
+        branch="main",
+        token="ghp_test_token_123"
+    )
+
+    assert len(captured_url) == 1
+    assert captured_url[0] == "https://api.github.com/repos/Rudrasuhan12/AgriSentinel/actions/workflows/start-kaggle-gpu-worker.yml/dispatches"
+    assert captured_headers[0]["Authorization"] == "Bearer ghp_test_token_123"
+    assert captured_headers[0]["Accept"] == "application/vnd.github+json"
+    assert captured_json[0] == {"ref": "main"}
+
+

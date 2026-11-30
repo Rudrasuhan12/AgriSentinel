@@ -73,10 +73,16 @@ class Settings(BaseSettings):
     AWS_SECRET_ACCESS_KEY: str = ""
     S3_PUBLIC_BASE_URL: str = ""    # e.g. https://cdn.agrisentinel.com or https://pub-<hash>.r2.dev
 
-    # Photogrammetry Worker Mode: "local" (in-process BackgroundTasks), "queue" (decoupled worker), "modal" (Serverless GPU)
+    # Photogrammetry Worker Mode: "local" (in-process BackgroundTasks), "queue" (decoupled worker), "modal" (Serverless GPU), "kaggle" (GitHub Actions)
     PHOTOGRAMMETRY_WORKER_MODE: str = "local"
     MODAL_WEBHOOK_URL: str = ""
     MODAL_WEBHOOK_SECRET: str = ""
+
+    # GitHub Actions Cloud GPU Dispatch (Option B automatic launch)
+    GITHUB_TOKEN: str = ""
+    GITHUB_REPO: str = "Rudrasuhan12/AgriSentinel"
+    GITHUB_WORKFLOW_FILE: str = "start-kaggle-gpu-worker.yml"
+    GITHUB_BRANCH: str = "main"
 
     MOCK_OTP_CODE: str = "123456"
 

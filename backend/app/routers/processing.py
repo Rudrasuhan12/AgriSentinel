@@ -1,6 +1,7 @@
 import uuid
 import os
 import json
+import logging
 import cv2
 import hashlib
 from datetime import datetime, timezone
@@ -29,8 +30,34 @@ from app.ml.infer import paddy_inference_service
 from app.config import settings
 
 router = APIRouter(prefix="/api/processing", tags=["AI & Photogrammetry Processing Pipeline"])
+logger = logging.getLogger("agrisentinel.processing")
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 UPLOAD_SURVEY_DIR = os.path.join(BASE_DIR, "uploads", "surveys")
+
+
+async def _trigger_github_actions_worker(repo: str, workflow_file: str, branch: str, token: str):
+    """Dispatches GitHub Actions workflow to spin up Kaggle Cloud GPU worker automatically."""
+    import httpx
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow_file}/dispatches"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "AgriSentinel-FastAPI"
+    }
+    payload = {"ref": branch}
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+            if resp.status_code in (200, 201, 204):
+                logger.info(
+                    "[GITHUB DISPATCH] Successfully dispatched GitHub Actions workflow '%s' on %s (branch: %s)",
+                    workflow_file, repo, branch
+                )
+            else:
+                logger.warning("[GITHUB DISPATCH] Warning: GitHub returned HTTP %d: %s", resp.status_code, resp.text)
+    except Exception as exc:
+        logger.error("[GITHUB DISPATCH] Error dispatching GitHub Actions worker: %s", exc)
 
 
 @router.post("/segmentation")
@@ -177,10 +204,21 @@ async def start_photogrammetric_reconstruction_job(
                     async with httpx.AsyncClient(timeout=10.0) as client:
                         resp = await client.post(url, json={"reconstruction_id": recon_id}, headers=headers)
                         if resp.status_code not in (200, 202):
-                            print(f"[MODAL] Warning: Webhook returned HTTP {resp.status_code}: {resp.text}")
+                            logger.warning(f"[MODAL] Warning: Webhook returned HTTP {resp.status_code}: {resp.text}")
                 except Exception as exc:
-                    print(f"[MODAL] Warning: Failed to trigger Modal serverless GPU: {exc}")
+                    logger.error(f"[MODAL] Warning: Failed to trigger Modal serverless GPU: {exc}")
             background_tasks.add_task(_trigger_modal_worker, webhook_url, str(db_record.id), webhook_secret)
+    elif worker_mode in ("queue", "kaggle", "github"):
+        # Automated Option B: If GITHUB_TOKEN is configured, immediately trigger GitHub Actions
+        gh_token = getattr(settings, "GITHUB_TOKEN", "")
+        if gh_token:
+            gh_repo = getattr(settings, "GITHUB_REPO", "Rudrasuhan12/AgriSentinel")
+            gh_workflow = getattr(settings, "GITHUB_WORKFLOW_FILE", "start-kaggle-gpu-worker.yml")
+            gh_branch = getattr(settings, "GITHUB_BRANCH", "main")
+            background_tasks.add_task(_trigger_github_actions_worker, gh_repo, gh_workflow, gh_branch, gh_token)
+            logger.info("Queued job %s; automatically dispatched GitHub Actions workflow to launch Kaggle GPU worker.", db_record.id)
+        else:
+            logger.info("Queued job %s in database. Waiting for decoupled GPU worker to claim it.", db_record.id)
 
     return {
         "reconstruction_id": str(db_record.id),
