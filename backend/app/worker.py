@@ -50,9 +50,9 @@ async def process_reconstruction_job(recon_id: uuid.UUID) -> bool:
             logger.error("Reconstruction job %s not found in database.", recon_id)
             return False
 
-        if record.job_status not in [ReconstructionJobStatus.QUEUED, ReconstructionJobStatus.FAILED]:
-            logger.warning("Job %s is already in state %s. Skipping.", recon_id, record.job_status)
-            return False
+        if record.job_status in [ReconstructionJobStatus.COMPLETED_SCALED, ReconstructionJobStatus.COMPLETED_VERIFIED, ReconstructionJobStatus.COMPLETED_UNSCALED]:
+            logger.warning("Job %s is already completed (%s). Skipping.", recon_id, record.job_status)
+            return True
 
         survey_id = record.survey_id
 

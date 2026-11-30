@@ -285,8 +285,11 @@ class RealSparsePhotogrammetryService:
 
             extraction_options = pycolmap.FeatureExtractionOptions()
             extraction_options.sift.max_num_features = max_features
+            extraction_options.max_image_size = 2000
+            cpu_threads = min(4, os.cpu_count() or 4)
+            extraction_options.num_threads = cpu_threads
 
-            logger.info("Starting PyCOLMAP feature extraction on %d images...", total_images)
+            logger.info("Starting PyCOLMAP feature extraction on %d images (threads=%d)...", total_images, cpu_threads)
             pycolmap.extract_features(
                 database_path=db_path,
                 image_path=images_dir,
@@ -296,18 +299,23 @@ class RealSparsePhotogrammetryService:
             )
 
             # 2. Feature Matching
-            logger.info("Starting PyCOLMAP feature matching (mode: %s)...", matching_mode)
+            matching_options = pycolmap.FeatureMatchingOptions()
+            matching_options.num_threads = cpu_threads
+            logger.info("Starting PyCOLMAP feature matching (mode: %s, threads=%d)...", matching_mode, cpu_threads)
             if matching_mode == "sequential":
-                pycolmap.match_sequential(database_path=db_path)
+                pycolmap.match_sequential(database_path=db_path, matching_options=matching_options)
             else:
-                pycolmap.match_exhaustive(database_path=db_path)
+                pycolmap.match_exhaustive(database_path=db_path, matching_options=matching_options)
 
             # 3. Incremental Mapping (Structure-from-Motion)
-            logger.info("Running PyCOLMAP incremental mapping...")
+            pipeline_options = pycolmap.IncrementalPipelineOptions()
+            pipeline_options.num_threads = cpu_threads
+            logger.info("Running PyCOLMAP incremental mapping (threads=%d)...", cpu_threads)
             reconstructions = pycolmap.incremental_mapping(
                 database_path=db_path,
                 image_path=images_dir,
-                output_path=sparse_dir
+                output_path=sparse_dir,
+                options=pipeline_options
             )
 
             if not reconstructions or len(reconstructions) == 0:
