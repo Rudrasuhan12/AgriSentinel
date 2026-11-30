@@ -84,7 +84,7 @@ async def compute_yield_estimate(
         heap_measurements.append(
             HeapMeasurement(
                 heap_id=str(r.id),
-                volume_cubic_meters=r.volume_cubic_meters,
+                volume_cubic_meters=float(r.volume_cubic_meters or 0.0),
                 bulk_density_kg_m3=density,
                 density_provenance=req.density_provenance
             )
@@ -377,7 +377,7 @@ async def download_yield_report_pdf(
             vol_m3 = float(r_row[0]) if r_row[0] else vol_m3
             bulk_density = float(r_row[1]) if r_row[1] else bulk_density
 
-    farmer_email = str(getattr(current_user, "email", "") or "")
+    farmer_email: str = current_user.email or ""
     farmer_name = farmer_email.split('@')[0].replace('.', ' ').capitalize() if farmer_email else "Registered Farmer"
     yield_q_ac = float(verified_yield) / area_acres if area_acres > 0 else 0.0
 
