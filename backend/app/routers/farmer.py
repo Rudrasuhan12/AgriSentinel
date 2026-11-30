@@ -115,9 +115,21 @@ async def get_farmer_dashboard_summary(
         res_recon = await db.execute(stmt_recon)
         latest_recon = res_recon.scalar_one_or_none()
         if latest_recon:
-            estimated_volume = round(latest_recon.volume_cubic_meters, 2)
-            estimated_mass = round(latest_recon.estimated_mass_quintals, 2)
-            volume_comparison = f"±{latest_recon.error_margin_percent}% verified accuracy"
+            estimated_volume = (
+                round(latest_recon.volume_cubic_meters, 2)
+                if latest_recon.volume_cubic_meters is not None
+                else None
+            )
+            estimated_mass = (
+                round(latest_recon.estimated_mass_quintals, 2)
+                if latest_recon.estimated_mass_quintals is not None
+                else None
+            )
+            volume_comparison = (
+                f"±{latest_recon.error_margin_percent}% verified accuracy"
+                if latest_recon.error_margin_percent is not None
+                else "Processing reconstruction..."
+            )
 
     # 4. Query Next Scheduled UAV Survey
     next_survey_date = None
