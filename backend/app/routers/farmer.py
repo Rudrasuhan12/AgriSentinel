@@ -611,7 +611,7 @@ async def list_farmer_uav_surveys(
         )
         res_counts = await db.execute(stmt_counts)
         for s_id, cnt in res_counts.all():
-            counts_map[str(s_id)] = int(cnt)
+            counts_map[str(s_id)] = cnt
 
     items = []
     for s in surveys:
