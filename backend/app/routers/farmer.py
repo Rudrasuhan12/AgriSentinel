@@ -14,7 +14,7 @@ from app.models.user import User, UserRole
 from app.models.farmer_profile import FarmerProfile
 from app.models.parcel import FarmerParcel, ParcelVerificationStatus
 from app.models.satellite import SatelliteObservation, SatelliteProcessingStatus
-from app.models.survey import UAVSurvey, FlightStatus
+from app.models.survey import UAVSurvey, FlightStatus, SurveyImage
 from app.models.reconstruction import HeapReconstruction
 from app.models.certificate import YieldCertificate, CertificateStatus
 from app.models.notification import FarmerNotification, NotificationType
@@ -601,6 +601,18 @@ async def list_farmer_uav_surveys(
     res = await db.execute(stmt_surveys)
     surveys = res.scalars().all()
 
+    survey_ids = [s.id for s in surveys]
+    counts_map = {}
+    if survey_ids:
+        stmt_counts = (
+            select(SurveyImage.survey_id, func.count(SurveyImage.id))
+            .where(SurveyImage.survey_id.in_(survey_ids))
+            .group_by(SurveyImage.survey_id)
+        )
+        res_counts = await db.execute(stmt_counts)
+        for s_id, cnt in res_counts.all():
+            counts_map[str(s_id)] = int(cnt)
+
     items = []
     for s in surveys:
         items.append(
@@ -617,6 +629,7 @@ async def list_farmer_uav_surveys(
                 ground_sampling_distance_cm=s.ground_sampling_distance_cm,
                 flight_status=s.flight_status.value,
                 drone_model=s.drone_model,
+                image_count=counts_map.get(str(s.id), 0),
             )
         )
     return items

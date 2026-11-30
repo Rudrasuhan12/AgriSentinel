@@ -65,6 +65,7 @@ class UAVSurveyResponse(BaseModel):
     ground_sampling_distance_cm: float
     flight_status: str
     drone_model: str
+    image_count: int = 0
 
 
 class HeapReconstructionResponse(BaseModel):

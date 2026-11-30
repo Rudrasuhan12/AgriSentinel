@@ -5,7 +5,7 @@ import numpy as np
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -84,6 +84,18 @@ async def list_surveys(
     result = await db.execute(stmt)
     surveys = result.scalars().all()
 
+    survey_ids = [s.id for s in surveys]
+    counts_map = {}
+    if survey_ids:
+        stmt_counts = (
+            select(SurveyImage.survey_id, func.count(SurveyImage.id))
+            .where(SurveyImage.survey_id.in_(survey_ids))
+            .group_by(SurveyImage.survey_id)
+        )
+        res_counts = await db.execute(stmt_counts)
+        for s_id, cnt in res_counts.all():
+            counts_map[str(s_id)] = int(cnt)
+
     return [
         UAVSurveyResponse(
             id=str(s.id),
@@ -98,6 +110,7 @@ async def list_surveys(
             ground_sampling_distance_cm=s.ground_sampling_distance_cm,
             flight_status=s.flight_status.value,
             drone_model=s.drone_model,
+            image_count=counts_map.get(str(s.id), 0),
         )
         for s in surveys
     ]
@@ -265,6 +278,11 @@ async def upload_survey_images(
             "source_type": source_type.value,
             "url": file_url
         })
+
+    # When imagery is uploaded, mark survey flight as completed
+    if survey.flight_status == FlightStatus.SCHEDULED:
+        survey.flight_status = FlightStatus.COMPLETED
+        survey.actual_flight_datetime = datetime.now(timezone.utc)
 
     await db.commit()
 

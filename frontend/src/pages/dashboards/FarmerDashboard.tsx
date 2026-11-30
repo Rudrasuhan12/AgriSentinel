@@ -38,7 +38,10 @@ import {
   FolderUp,
   CheckCircle,
   Ruler,
-  Loader2
+  Loader2,
+  Camera,
+  Image as ImageIcon,
+  ExternalLink
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { InteractiveGISParcelMap } from '../../components/gis/InteractiveGISParcelMap';
@@ -151,6 +154,45 @@ export const FarmerDashboard: React.FC = () => {
   const [uploadSource, setUploadSource] = useState('User uploaded');
   const [selectedSurveyId, setSelectedSurveyId] = useState<string>('');
   const [uploadFeedback, setUploadFeedback] = useState<any | null>(null);
+
+  // Survey Imagery Gallery & Schedule Modal States
+  const [viewingSurveyImages, setViewingSurveyImages] = useState<any[] | null>(null);
+  const [viewingSurveyCode, setViewingSurveyCode] = useState<string>('');
+  const [loadingSurveyImages, setLoadingSurveyImages] = useState<boolean>(false);
+  const [isSchedulingSurvey, setIsSchedulingSurvey] = useState<boolean>(false);
+
+  const handleViewSurveyImages = async (survey: any) => {
+    setViewingSurveyCode(survey.survey_code);
+    setLoadingSurveyImages(true);
+    setViewingSurveyImages([]);
+    try {
+      const data = await api.get(`/api/surveys/${survey.id}/images`);
+      setViewingSurveyImages(data || []);
+    } catch (err: any) {
+      alert(`Could not load images: ${err.message}`);
+      setViewingSurveyImages(null);
+    } finally {
+      setLoadingSurveyImages(false);
+    }
+  };
+
+  const handleScheduleNewSurvey = async () => {
+    try {
+      setIsSchedulingSurvey(true);
+      const parcelId = summary?.parcels?.[0]?.id || (surveys[0] ? surveys[0].parcel_id : null);
+      if (!parcelId) {
+        alert("Please ensure at least one parcel is registered first.");
+        return;
+      }
+      const res = await api.post(`/api/surveys?parcel_id=${parcelId}`, {});
+      alert(`New survey mission ${res.survey_code} scheduled successfully!`);
+      await fetchTabDetails('surveys');
+    } catch (err: any) {
+      alert(`Could not schedule survey: ${err.message}`);
+    } finally {
+      setIsSchedulingSurvey(false);
+    }
+  };
 
   // Metric Scale Calibration Modal States
   const [showScaleModal, setShowScaleModal] = useState(false);
@@ -1828,6 +1870,14 @@ export const FarmerDashboard: React.FC = () => {
 
                 <div className="flex items-center gap-2">
                   <button
+                    onClick={handleScheduleNewSurvey}
+                    disabled={isSchedulingSurvey}
+                    className="px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {isSchedulingSurvey ? <Loader2 className="w-4 h-4 animate-spin text-emerald-700" /> : <Plus className="w-4 h-4 text-emerald-700" />}
+                    <span>Schedule New Flight</span>
+                  </button>
+                  <button
                     onClick={() => {
                       if (surveys.length > 0) {
                         setSelectedSurveyId(surveys[0].id);
@@ -1851,7 +1901,7 @@ export const FarmerDashboard: React.FC = () => {
                     Initiate a survey mission or trigger autonomous flight scanning across your registered parcels.
                   </p>
                   <button
-                    onClick={() => triggerPhotogrammetry()}
+                    onClick={handleScheduleNewSurvey}
                     className="px-4 py-2 rounded-xl bg-[#008C45] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
@@ -1866,10 +1916,14 @@ export const FarmerDashboard: React.FC = () => {
                       className="border border-[#E2E9E4] rounded-2xl p-5 bg-white shadow-xs space-y-4 font-mono text-xs hover:border-[#008C45]/50 transition-all"
                     >
                       <div className="flex items-center justify-between pb-3 border-b border-[#E2E9E4]">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-sm text-[#172B22]">{s.survey_code}</span>
                           <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-sans">
                             {s.drone_model}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 font-sans flex items-center gap-1">
+                            <Camera className="w-3 h-3 text-blue-600" />
+                            <span>{s.image_count ?? 0} Image{(s.image_count === 1) ? '' : 's'}</span>
                           </span>
                         </div>
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
@@ -1894,6 +1948,14 @@ export const FarmerDashboard: React.FC = () => {
                         </span>
 
                         <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleViewSurveyImages(s)}
+                            className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[11px] font-semibold text-blue-800 cursor-pointer flex items-center gap-1 transition-all"
+                            title="View uploaded multi-view frames"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                            <span>View Images ({s.image_count ?? 0})</span>
+                          </button>
                           <button
                             onClick={() => {
                               setSelectedSurveyId(s.id);
@@ -1934,6 +1996,21 @@ export const FarmerDashboard: React.FC = () => {
                     </div>
 
                     <div className="space-y-4 text-xs font-sans">
+                      <div>
+                        <label className="font-bold text-[#172B22] block mb-1">Target Flight Survey</label>
+                        <select 
+                          value={selectedSurveyId || (surveys[0] ? surveys[0].id : '')} 
+                          onChange={(e) => setSelectedSurveyId(e.target.value)}
+                          className="w-full p-2.5 border border-[#E2E9E4] rounded-xl text-xs bg-white text-[#172B22] font-mono"
+                        >
+                          {surveys.map((sv) => (
+                            <option key={sv.id} value={sv.id}>
+                              {sv.survey_code} — {sv.parcel_code} ({sv.image_count ?? 0} images)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
                       <div>
                         <label className="font-bold text-[#172B22] block mb-1">Image Source Origin</label>
                         <select 
@@ -2033,6 +2110,95 @@ export const FarmerDashboard: React.FC = () => {
                           ✓ Last upload: {uploadFeedback.valid_images} of {uploadFeedback.total_uploaded} image(s) verified!
                         </div>
                       )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Survey Imagery Gallery Modal */}
+              {viewingSurveyImages !== null && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+                  <div className="bg-white rounded-2xl max-w-4xl w-full border border-[#E2E9E4] shadow-2xl p-6 space-y-4 max-h-[90vh] flex flex-col">
+                    <div className="flex items-center justify-between pb-3 border-b border-[#E2E9E4]">
+                      <div className="flex items-center gap-2">
+                        <Camera className="w-5 h-5 text-[#008C45]" />
+                        <h3 className="font-display font-bold text-base text-[#172B22]">
+                          Survey Imagery: <span className="font-mono text-[#008C45]">{viewingSurveyCode}</span>
+                        </h3>
+                        <span className="text-xs bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-full font-mono font-semibold">
+                          {viewingSurveyImages.length} Frame{viewingSurveyImages.length === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      <button 
+                        onClick={() => setViewingSurveyImages(null)}
+                        className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    {loadingSurveyImages ? (
+                      <div className="py-16 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                        <Loader2 className="w-5 h-5 animate-spin text-[#008C45]" />
+                        <span>Loading survey frames from cloud storage...</span>
+                      </div>
+                    ) : viewingSurveyImages.length === 0 ? (
+                      <div className="py-14 text-center text-xs text-slate-500">
+                        No imagery frames uploaded for this survey yet. Click "Add Images" to upload photos.
+                      </div>
+                    ) : (
+                      <div className="overflow-y-auto pr-1 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                        {viewingSurveyImages.map((img: any, idx: number) => (
+                          <div 
+                            key={img.id || idx}
+                            className="group relative border border-[#E2E9E4] rounded-xl overflow-hidden bg-slate-950 flex flex-col shadow-xs hover:border-[#008C45] transition-all"
+                          >
+                            <div className="aspect-square w-full relative overflow-hidden bg-slate-900">
+                              <img 
+                                src={img.file_url} 
+                                alt={img.filename}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                                loading="lazy"
+                                onError={(e: any) => {
+                                  if (!e.target.src.includes('agrisentinel-storage')) {
+                                    e.target.src = `https://br-lively-glade-bdoy1mn0.storage.c-8.us-east-2.aws.neon.tech/agrisentinel-storage/surveys/${selectedSurveyId || (surveys[0] ? surveys[0].id : '')}/${img.filename}`;
+                                  }
+                                }}
+                              />
+                              <a 
+                                href={img.file_url} 
+                                target="_blank" 
+                                rel="noreferrer"
+                                className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/80"
+                                title="Open full-resolution photo"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                            <div className="p-2 bg-white text-[10px] font-mono border-t border-[#E2E9E4] flex flex-col gap-0.5">
+                              <span className="font-bold text-[#172B22] truncate" title={img.filename}>{img.filename}</span>
+                              <div className="flex items-center justify-between text-slate-500 text-[9px]">
+                                <span>{img.width}×{img.height}</span>
+                                <span className={img.is_valid ? "text-emerald-600 font-semibold" : "text-amber-600"}>
+                                  {img.is_valid ? "✓ Sharp" : "Blurry"}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="pt-3 border-t border-[#E2E9E4] flex items-center justify-between text-xs">
+                      <span className="text-slate-500 text-[11px]">
+                        Validated with Laplacian sharpness scoring. Ready for multi-view stereo photogrammetry.
+                      </span>
+                      <button 
+                        onClick={() => setViewingSurveyImages(null)}
+                        className="px-4 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                      >
+                        Close
+                      </button>
                     </div>
                   </div>
                 </div>
