@@ -171,74 +171,112 @@ class ROIVolumeService:
     def generate_topdown_ortho_preview(
         aligned_pts: np.ndarray,
         output_png_path: str,
-        target_resolution_px: int = 800
+        target_resolution_px: int = 800,
+        colors: Optional[np.ndarray] = None
     ) -> Dict[str, Any]:
         """
         Renders a top-down orthographic raster preview (topdown_preview.png) from ground-aligned points.
+        Automatically focuses on the heap feature, applies robust bounding box clipping to eliminate
+        distant outlier noise, and produces a perfectly square 1:1 orthomosaic.
+        Uses photorealistic RGB splatting when point colors are available, or hypsometric elevation coloring.
         Persists exact pixel-to-meter coordinate mappings.
         """
         x = aligned_pts[:, 0]
         y = aligned_pts[:, 1]
         z = aligned_pts[:, 2]
 
-        x_min, x_max = float(np.min(x)), float(np.max(x))
-        y_min, y_max = float(np.min(y)), float(np.max(y))
-
-        # Add 5% padding around bounds
-        dx = max(0.2, (x_max - x_min) * 0.05)
-        dy = max(0.2, (y_max - y_min) * 0.05)
-        x_min -= dx
-        x_max += dx
-        y_min -= dy
-        y_max += dy
-
-        width_m = x_max - x_min
-        height_m = y_max - y_min
-        aspect = width_m / max(height_m, 1e-6)
-
-        if aspect >= 1.0:
-            width_px = target_resolution_px
-            height_px = max(200, int(round(target_resolution_px / aspect)))
+        # 1. Identify heap points above ground plane (Z > 0.12m and Z < 4.0m)
+        heap_mask = (z > 0.12) & (z < 4.0)
+        if np.sum(heap_mask) >= 100:
+            hx_min, hx_max = float(np.percentile(x[heap_mask], 2.0)), float(np.percentile(x[heap_mask], 95.0))
+            hy_min, hy_max = float(np.percentile(y[heap_mask], 2.0)), float(np.percentile(y[heap_mask], 95.0))
         else:
-            height_px = target_resolution_px
-            width_px = max(200, int(round(target_resolution_px * aspect)))
+            hx_min, hx_max = float(np.percentile(x, 5.0)), float(np.percentile(x, 95.0))
+            hy_min, hy_max = float(np.percentile(y, 5.0)), float(np.percentile(y, 95.0))
 
-        # Rasterize elevation grid
-        elevation_grid = np.full((height_px, width_px), -999.0, dtype=np.float32)
+        # 2. Add generous buffer around the heap so user has surrounding ground to draw boundary
+        buf = max(2.0, (hx_max - hx_min) * 0.25, (hy_max - hy_min) * 0.25)
+        hx_min -= buf
+        hx_max += buf
+        hy_min -= buf
+        hy_max += buf
 
-        px = np.clip(((x - x_min) / width_m * (width_px - 1)).astype(int), 0, width_px - 1)
-        # Flip Y so that +Y in model space is up in image space
-        py = np.clip(((y_max - y) / height_m * (height_px - 1)).astype(int), 0, height_px - 1)
+        cx = (hx_min + hx_max) / 2.0
+        cy = (hy_min + hy_max) / 2.0
+        span = float(max(hx_max - hx_min, hy_max - hy_min))
 
-        for i in range(len(aligned_pts)):
-            pz = float(z[i])
-            if pz > elevation_grid[py[i], px[i]]:
-                elevation_grid[py[i], px[i]] = pz
+        x_min = cx - span / 2.0
+        x_max = cx + span / 2.0
+        y_min = cy - span / 2.0
+        y_max = cy + span / 2.0
 
-        # Mask of populated cells
-        valid_mask = elevation_grid > -990.0
-        z_vals = elevation_grid[valid_mask]
-        z_min_val = float(np.percentile(z_vals, 2)) if len(z_vals) > 0 else 0.0
-        z_max_val = float(np.percentile(z_vals, 98)) if len(z_vals) > 0 else 1.0
-        z_span = max(1e-4, z_max_val - z_min_val)
+        width_m = span
+        height_m = span
+        width_px = target_resolution_px
+        height_px = target_resolution_px
 
-        # Normalize to 0-255 colormap
-        norm_img = np.zeros((height_px, width_px), dtype=np.uint8)
-        norm_img[valid_mask] = np.clip(
-            ((elevation_grid[valid_mask] - z_min_val) / z_span * 255.0), 0, 255
-        ).astype(np.uint8)
+        # 3. Filter points inside square bounding box
+        in_bounds = (x >= x_min) & (x <= x_max) & (y >= y_min) & (y <= y_max)
+        if np.sum(in_bounds) > 0:
+            bx = x[in_bounds]
+            by = y[in_bounds]
+            bz = z[in_bounds]
+            b_colors = colors[in_bounds] if colors is not None and len(colors) == len(aligned_pts) else None
+        else:
+            bx, by, bz, b_colors = x, y, z, None
 
-        # Apply Viridis / Turbo colormap for clear elevation visualization
-        color_preview = cv2.applyColorMap(norm_img, cv2.COLORMAP_VIRIDIS)
-        # Set unpopulated background to dark agricultural gray/black
-        color_preview[~valid_mask] = [25, 30, 28]
+        # Sort points by Z ascending so higher elevations render on top of lower ones
+        sort_idx = np.argsort(bz)
+        bx, by, bz = bx[sort_idx], by[sort_idx], bz[sort_idx]
+        if b_colors is not None:
+            b_colors = b_colors[sort_idx]
 
-        # Dilate slightly to fill small sensor tie-point gaps for clean visual display
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        color_preview = cv2.morphologyEx(color_preview, cv2.MORPH_CLOSE, kernel)
+        px = np.clip(((bx - x_min) / span * (width_px - 1)).astype(int), 0, width_px - 1)
+        py = np.clip(((y_max - by) / span * (height_px - 1)).astype(int), 0, height_px - 1)
+
+        if b_colors is not None:
+            # Photorealistic RGB Orthomosaic
+            if b_colors.dtype != np.uint8:
+                b_colors_uint8 = np.clip(b_colors * 255.0, 0, 255).astype(np.uint8)
+            else:
+                b_colors_uint8 = b_colors
+
+            img_out = np.zeros((height_px, width_px, 3), dtype=np.uint8)
+            img_out[:] = [18, 22, 20]  # Clean dark slate field background
+
+            # Splat radius 2
+            for i in range(len(bx)):
+                c = [int(b_colors_uint8[i, 2]), int(b_colors_uint8[i, 1]), int(b_colors_uint8[i, 0])]
+                cv2.circle(img_out, (px[i], py[i]), 2, c, -1)
+
+            # Morphological close to bridge micro-gaps
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+            img_out = cv2.morphologyEx(img_out, cv2.MORPH_CLOSE, kernel)
+        else:
+            # Elevation colormap fallback
+            elevation_grid = np.full((height_px, width_px), -999.0, dtype=np.float32)
+            for i in range(len(bx)):
+                if bz[i] > elevation_grid[py[i], px[i]]:
+                    elevation_grid[py[i], px[i]] = bz[i]
+
+            valid_mask = elevation_grid > -990.0
+            z_vals = elevation_grid[valid_mask]
+            z_min_val = float(np.percentile(z_vals, 2)) if len(z_vals) > 0 else 0.0
+            z_max_val = float(np.percentile(z_vals, 98)) if len(z_vals) > 0 else 1.0
+            z_span = max(1e-4, z_max_val - z_min_val)
+
+            norm_img = np.zeros((height_px, width_px), dtype=np.uint8)
+            norm_img[valid_mask] = np.clip(
+                ((elevation_grid[valid_mask] - z_min_val) / z_span * 255.0), 0, 255
+            ).astype(np.uint8)
+
+            img_out = cv2.applyColorMap(norm_img, cv2.COLORMAP_VIRIDIS)
+            img_out[~valid_mask] = [20, 24, 22]
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+            img_out = cv2.morphologyEx(img_out, cv2.MORPH_CLOSE, kernel)
 
         os.makedirs(os.path.dirname(os.path.abspath(output_png_path)), exist_ok=True)
-        cv2.imwrite(output_png_path, color_preview)
+        cv2.imwrite(output_png_path, img_out)
 
         return {
             "preview_path": output_png_path,

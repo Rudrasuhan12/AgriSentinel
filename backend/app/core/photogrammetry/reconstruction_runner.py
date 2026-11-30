@@ -243,10 +243,12 @@ def _run_sync_pipeline(
                 o3d.io.write_point_cloud(Path(aligned_ply_path), aligned_pcd)
 
                 pts_aligned = np.asarray(aligned_pcd.points)
+                pcd_colors = np.asarray(aligned_pcd.colors) if aligned_pcd.has_colors() else None
                 topdown_info = ROIVolumeService.generate_topdown_ortho_preview(
                     aligned_pts=pts_aligned,
                     output_png_path=topdown_png_path,
-                    target_resolution_px=800
+                    target_resolution_px=800,
+                    colors=pcd_colors
                 )
                 topdown_info["plane_diagnostics"] = plane_diag
                 topdown_info["aligned_ply_path"] = aligned_ply_path
@@ -525,10 +527,12 @@ async def calibrate_reconstruction_scale_async(
 
             topdown_png_path = os.path.join(output_dir, "topdown_preview.png")
             pts_aligned = np.asarray(aligned_pcd.points)
+            pcd_colors = np.asarray(aligned_pcd.colors) if aligned_pcd.has_colors() else None
             topdown_info = ROIVolumeService.generate_topdown_ortho_preview(
                 aligned_pts=pts_aligned,
                 output_png_path=topdown_png_path,
-                target_resolution_px=800
+                target_resolution_px=800,
+                colors=pcd_colors
             )
             topdown_info["plane_diagnostics"] = plane_diag
             topdown_info["aligned_ply_path"] = aligned_ply_path

@@ -62,6 +62,9 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
   const [roiPoints, setRoiPoints] = useState<{ x: number; y: number }[]>([]);
   const [isComputingVolume, setIsComputingVolume] = useState<boolean>(false);
   const [volumeError, setVolumeError] = useState<string | null>(null);
+  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
+  const [isImgLoaded, setIsImgLoaded] = useState<boolean>(false);
+  const imgElementRef = useRef<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Local metrics state
@@ -367,13 +370,63 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
     );
   }, [meshGlbUrl, viewMode, updateCameraPosition]);
 
-  // 3. Interactive ROI Polygon Drawing Canvas Handler
+  // 3. Load High-Resolution Aerial Orthomosaic Image for ROI Boundary Tool
+  useEffect(() => {
+    if (!isDrawingROI || !topdownPreviewUrl) {
+      setIsImgLoaded(false);
+      imgElementRef.current = null;
+      setHoverPos(null);
+      return;
+    }
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      imgElementRef.current = img;
+      setIsImgLoaded(true);
+      if (canvasRef.current) {
+        canvasRef.current.width = img.naturalWidth || 800;
+        canvasRef.current.height = img.naturalHeight || 800;
+      }
+    };
+    img.src = topdownPreviewUrl;
+  }, [isDrawingROI, topdownPreviewUrl]);
+
+  // Interactive ROI Polygon Drawing Canvas Handlers
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const x = Math.round(e.clientX - rect.left);
-    const y = Math.round(e.clientY - rect.top);
-    setRoiPoints((prev) => [...prev, { x, y }]);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const clickX = Math.round((e.clientX - rect.left) * scaleX);
+    const clickY = Math.round((e.clientY - rect.top) * scaleY);
+
+    // If clicking close to starting point with >= 3 points, close and trigger volume calculation
+    if (roiPoints.length >= 3) {
+      const dist = Math.hypot(clickX - roiPoints[0].x, clickY - roiPoints[0].y);
+      if (dist <= 18) {
+        handleSubmitROI();
+        return;
+      }
+    }
+
+    setRoiPoints((prev) => [...prev, { x: clickX, y: clickY }]);
+  };
+
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas || roiPoints.length === 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const x = Math.round((e.clientX - rect.left) * scaleX);
+    const y = Math.round((e.clientY - rect.top) * scaleY);
+    setHoverPos({ x, y });
+  };
+
+  const handleCanvasMouseLeave = () => {
+    setHoverPos(null);
   };
 
   const handleUndoPoint = () => {
@@ -384,7 +437,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
     setRoiPoints([]);
   };
 
-  // Redraw canvas polygon whenever points change
+  // Direct canvas render: Orthomosaic Base Layer + Polygon Boundary + Real-Time Guide Line
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -393,34 +446,78 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+    // 1. Draw Orthomosaic Base Layer
+    if (imgElementRef.current && isImgLoaded) {
+      ctx.drawImage(imgElementRef.current, 0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '14px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('Loading Aerial Orthomosaic...', canvas.width / 2, canvas.height / 2);
+      return;
+    }
+
     if (roiPoints.length === 0) return;
 
-    // Draw lines
+    // 2. Draw Polygon Boundary Lines
     ctx.strokeStyle = '#b8ee3b';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(roiPoints[0].x, roiPoints[0].y);
     for (let i = 1; i < roiPoints.length; i++) {
       ctx.lineTo(roiPoints[i].x, roiPoints[i].y);
     }
+
+    // Active Cursor Guide Line connecting last point to cursor
+    if (hoverPos && roiPoints.length >= 1) {
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.moveTo(roiPoints[roiPoints.length - 1].x, roiPoints[roiPoints.length - 1].y);
+      ctx.lineTo(hoverPos.x, hoverPos.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(roiPoints[0].x, roiPoints[0].y);
+      for (let i = 1; i < roiPoints.length; i++) {
+        ctx.lineTo(roiPoints[i].x, roiPoints[i].y);
+      }
+      ctx.strokeStyle = '#b8ee3b';
+    }
+
     if (roiPoints.length >= 3) {
       ctx.closePath();
-      ctx.fillStyle = 'rgba(184, 238, 59, 0.25)';
+      ctx.fillStyle = 'rgba(184, 238, 59, 0.28)';
       ctx.fill();
     }
     ctx.stroke();
 
-    // Draw vertex handles
+    // 3. Draw Vertex Handles
     roiPoints.forEach((pt, idx) => {
-      ctx.fillStyle = idx === 0 ? '#10b981' : '#b8ee3b';
+      const isStart = idx === 0;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
+      ctx.arc(pt.x, pt.y, isStart ? 6 : 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = isStart ? '#10b981' : '#b8ee3b';
       ctx.fill();
-      ctx.strokeStyle = '#000';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
+
+      if (isStart && roiPoints.length >= 3) {
+        // Draw pulsing halo ring around start vertex inviting closure
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 11, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.8)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
     });
-  }, [roiPoints, isDrawingROI]);
+  }, [roiPoints, hoverPos, isImgLoaded, isDrawingROI]);
 
   const handleSubmitROI = async () => {
     if (roiPoints.length < 3 || !reconstructionId) return;
@@ -540,14 +637,15 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
 
       {/* Manual ROI Drawing Modal Overlay */}
       {isDrawingROI && topdownPreviewUrl && (
-        <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-30 p-4 flex flex-col items-center justify-center">
-          <div className="w-full max-w-lg bg-slate-900 border border-gray-800 rounded-xl overflow-hidden shadow-2xl flex flex-col">
+        <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md z-30 p-2 sm:p-4 flex flex-col items-center justify-center">
+          <div className="w-full max-w-lg bg-slate-900 border border-gray-800 rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
             
             {/* Modal Header */}
             <div className="px-4 py-2.5 border-b border-gray-800 flex items-center justify-between text-xs font-mono">
               <div className="flex items-center gap-2">
                 <Crop className="w-4 h-4 text-[#b8ee3b]" />
                 <span className="font-bold text-gray-100 uppercase">Draw Heap Footprint Boundary</span>
+                <span className="text-[10px] text-emerald-400 font-semibold bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-800/60 hidden sm:inline-block">1:1 Orthomosaic</span>
               </div>
               <button 
                 onClick={() => setIsDrawingROI(false)}
@@ -557,19 +655,19 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
               </button>
             </div>
 
-            {/* Top-Down Preview Canvas */}
-            <div className="relative w-full aspect-square bg-slate-950 cursor-crosshair overflow-hidden">
-              <img 
-                src={topdownPreviewUrl} 
-                alt="Top-down orthometric preview"
-                className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-              />
+            {/* Instruction Bar */}
+            <div className="px-3.5 py-1.5 bg-slate-950/70 border-b border-gray-800/70 text-[11px] font-mono text-gray-300 flex items-center justify-between">
+              <span>Click along heap perimeter. Click <strong className="text-emerald-400">green start</strong> to close.</span>
+            </div>
+
+            {/* Top-Down Preview Direct Canvas */}
+            <div className="relative w-full aspect-square bg-slate-950 cursor-crosshair overflow-hidden flex items-center justify-center">
               <canvas
                 ref={canvasRef}
-                width={500}
-                height={500}
                 onClick={handleCanvasClick}
-                className="absolute inset-0 w-full h-full"
+                onMouseMove={handleCanvasMouseMove}
+                onMouseLeave={handleCanvasMouseLeave}
+                className="w-full h-full object-contain block"
               />
             </div>
 
@@ -580,14 +678,14 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
                 <button
                   onClick={handleUndoPoint}
                   disabled={roiPoints.length === 0}
-                  className="px-2 py-1 rounded bg-slate-800 text-gray-300 hover:text-white disabled:opacity-40 flex items-center gap-1"
+                  className="px-2.5 py-1 rounded bg-slate-800 text-gray-300 hover:text-white disabled:opacity-40 flex items-center gap-1 transition-colors"
                 >
                   <Undo2 className="w-3 h-3" /> Undo
                 </button>
                 <button
                   onClick={handleClearROI}
                   disabled={roiPoints.length === 0}
-                  className="px-2 py-1 rounded bg-slate-800 text-gray-300 hover:text-white disabled:opacity-40"
+                  className="px-2.5 py-1 rounded bg-slate-800 text-gray-300 hover:text-white disabled:opacity-40 transition-colors"
                 >
                   Clear
                 </button>
@@ -596,7 +694,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
               <button
                 onClick={handleSubmitROI}
                 disabled={roiPoints.length < 3 || isComputingVolume}
-                className="px-3.5 py-1.5 rounded-lg bg-[#b8ee3b] text-slate-950 font-bold hover:bg-[#a3db2e] disabled:opacity-40 flex items-center gap-1.5 shadow-md"
+                className="px-3.5 py-1.5 rounded-lg bg-[#b8ee3b] text-slate-950 font-bold hover:bg-[#a3db2e] disabled:opacity-40 flex items-center gap-1.5 shadow-md transition-colors"
               >
                 {isComputingVolume && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 Calculate Verified Volume
