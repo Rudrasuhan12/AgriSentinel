@@ -405,7 +405,7 @@ async def run_reconstruction_job_async(
             topdown_info_raw if isinstance(topdown_info_raw, dict) else None
         )
 
-        is_scaled = bool(scale_res is not None and scale_res.success)
+        is_scaled = scale_res is not None and scale_res.success
         record.job_status = ReconstructionJobStatus.COMPLETED_SCALED if is_scaled else ReconstructionJobStatus.COMPLETED_UNSCALED
         record.scale_status = "VALIDATED" if is_scaled else "UNSCALED"
         record.scale_recovered = is_scaled
