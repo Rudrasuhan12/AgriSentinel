@@ -25,6 +25,22 @@ from app.config import settings
 
 logger = logging.getLogger("agrisentinel.photogrammetry.dense_mvs")
 
+pycolmap: Any = None
+try:
+    import pycolmap
+except ImportError:
+    pycolmap = None
+
+
+def pycolmap_has_cuda() -> bool:
+    """Checks whether pycolmap was built with CUDA acceleration enabled."""
+    if pycolmap is None:
+        return False
+    val = getattr(pycolmap, "has_cuda", False)
+    if callable(val):
+        return bool(val())
+    return bool(val)
+
 
 @dataclass
 class DenseMVSResult:
@@ -155,11 +171,17 @@ class ColmapDenseMVSService:
     """
 
     def __init__(self, colmap_bin: Optional[str] = None):
-        self.colmap_bin = resolve_colmap_binary(colmap_bin)
-        preflight = verify_colmap_preflight(self.colmap_bin)
-        if not preflight["ok"]:
-            logger.warning("COLMAP pre-flight warning: %s", preflight.get("error"))
-        self.cuda_enabled = preflight.get("cuda_enabled", False)
+        self.use_native_pycolmap = pycolmap_has_cuda()
+        if self.use_native_pycolmap:
+            self.colmap_bin = "pycolmap_native_cuda"
+            self.cuda_enabled = True
+            logger.info("Native PyCOLMAP CUDA acceleration detected. Using in-process GPU MVS.")
+        else:
+            self.colmap_bin = resolve_colmap_binary(colmap_bin)
+            preflight = verify_colmap_preflight(self.colmap_bin)
+            if not preflight["ok"]:
+                logger.warning("COLMAP pre-flight warning: %s", preflight.get("error"))
+            self.cuda_enabled = preflight.get("cuda_enabled", False)
 
     def run_dense_mvs(
         self,
@@ -171,7 +193,7 @@ class ColmapDenseMVSService:
         log_callback: Optional[Callable[[str], None]] = None
     ) -> DenseMVSResult:
         """
-        Runs the genuine 3-stage dense MVS pipeline using COLMAP CUDA subprocesses.
+        Runs the genuine 3-stage dense MVS pipeline using native PyCOLMAP CUDA or COLMAP CLI subprocesses.
 
         Args:
             sparse_model_dir: Directory containing sparse model files (cameras.bin, images.bin, points3D.bin).
@@ -193,6 +215,71 @@ class ColmapDenseMVSService:
 
         os.makedirs(dense_output_dir, exist_ok=True)
         dense_ply_path = os.path.join(dense_output_dir, "dense_points.ply")
+
+        # -------------------------------------------------------------
+        # NATIVE PyCOLMAP CUDA EXECUTION (Linux GPU Containers & Modal)
+        # -------------------------------------------------------------
+        if self.use_native_pycolmap and pycolmap is not None:
+            try:
+                msg1 = f"[Dense MVS] Step 1/3 (Native PyCOLMAP CUDA): Undistorting survey images (max_size={max_image_size})..."
+                logger.info(msg1)
+                if log_callback:
+                    log_callback(msg1)
+
+                undistort_opts = pycolmap.UndistortCameraOptions()
+                undistort_opts.max_image_size = max_image_size
+                pycolmap.undistort_images(
+                    output_path=dense_output_dir,
+                    input_path=sparse_model_dir,
+                    image_path=images_dir,
+                    output_type="COLMAP",
+                    undistort_options=undistort_opts
+                )
+
+                msg2 = f"[Dense MVS] Step 2/3 (Native PyCOLMAP CUDA): Executing CUDA Patch-Match Stereo (cache={cache_size_gb}GB)..."
+                logger.info(msg2)
+                if log_callback:
+                    log_callback(msg2)
+
+                pm_opts = pycolmap.PatchMatchOptions()
+                pm_opts.max_image_size = max_image_size
+                pm_opts.geom_consistency = True
+                pm_opts.cache_size = cache_size_gb
+                pycolmap.patch_match_stereo(
+                    workspace_path=dense_output_dir,
+                    workspace_format="COLMAP",
+                    options=pm_opts
+                )
+
+                msg3 = "[Dense MVS] Step 3/3 (Native PyCOLMAP CUDA): Fusing depth maps into geometric dense point cloud..."
+                logger.info(msg3)
+                if log_callback:
+                    log_callback(msg3)
+
+                fusion_opts = pycolmap.StereoFusionOptions()
+                fusion_opts.check_num_images = 2
+                pycolmap.stereo_fusion(
+                    output_path=dense_ply_path,
+                    workspace_path=dense_output_dir,
+                    workspace_format="COLMAP",
+                    input_type="geometric",
+                    options=fusion_opts,
+                    output_type="ply"
+                )
+
+                dense_count = _count_ply_vertices(dense_ply_path)
+                logger.info("Native PyCOLMAP CUDA dense stereo complete: %d points written to %s", dense_count, dense_ply_path)
+                return DenseMVSResult(
+                    success=True,
+                    dense_points_count=dense_count,
+                    dense_ply_path=dense_ply_path,
+                    workspace_dir=dense_output_dir,
+                    undistort_log="pycolmap.undistort_images: OK",
+                    stereo_log="pycolmap.patch_match_stereo (CUDA): OK",
+                    fusion_log=f"pycolmap.stereo_fusion: {dense_count} points fused"
+                )
+            except Exception as native_exc:
+                logger.warning("Native PyCOLMAP CUDA failed (%s). Falling back to CLI subprocess...", native_exc)
 
         # -------------------------------------------------------------
         # STEP 1: Image Undistortion

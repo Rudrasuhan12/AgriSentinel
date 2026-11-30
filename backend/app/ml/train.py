@@ -1,6 +1,6 @@
 import os
 import json
-import yaml
+import yaml  # type: ignore[import-untyped]
 import numpy as np
 import cv2
 from typing import Dict, Any, List, Tuple
@@ -52,8 +52,8 @@ def generate_benchmark_paddy_dataset(num_fields: int = 12, images_per_field: int
                 rx, ry = rng.randint(15, 60, 2)
                 # Emerald green foliage color
                 g_val = int(min(255, 140 + base_green * 100 + rng.randint(-15, 20)))
-                r_val = int(max(20, 40 + rng.randint(-10, 15)))
-                b_val = int(max(15, 30 + rng.randint(-5, 10)))
+                r_val = max(20, 40 + rng.randint(-10, 15))
+                b_val = max(15, 30 + rng.randint(-5, 10))
                 cv2.ellipse(img, (cx, cy), (rx, ry), rng.randint(0, 180), 0, 360, (b_val, g_val, r_val), -1)
 
             # Extract ground-truth canopy mask via ExG + Otsu

@@ -100,6 +100,7 @@ class HeapReconstruction(Base):
     roi_validated: Mapped[bool] = mapped_column(Boolean, default=False)
     topdown_preview_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     topdown_preview_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    job_parameters_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

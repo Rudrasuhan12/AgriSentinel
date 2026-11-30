@@ -1,0 +1,44 @@
+# AgriSentinel - Photogrammetry GPU Worker Container
+# Runs PyCOLMAP, COLMAP CUDA, and Open3D on NVIDIA GPUs in Production (RunPod / ECS / Cloud GPU)
+
+FROM nvidia/cuda:12.2.0-runtime-ubuntu22.04
+
+# Prevent interactive prompts during apt install
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+ENV COLMAP_BIN_PATH=/usr/bin/colmap
+ENV COLMAP_MAX_IMAGE_SIZE=2000
+ENV COLMAP_CACHE_SIZE_GB=12
+
+# Install system dependencies, OpenGL/OpenMP libraries, and Git
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3.11 \
+    python3.11-venv \
+    python3.11-dev \
+    python3-pip \
+    libgl1-mesa-glx \
+    libglib2.0-0 \
+    libgomp1 \
+    git \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Upgrade pip
+RUN python3.11 -m pip install --no-cache-dir --upgrade pip setuptools wheel
+
+# Install Python requirements and CUDA 12 PyCOLMAP
+COPY requirements.txt .
+RUN python3.11 -m pip install --no-cache-dir -r requirements.txt
+RUN python3.11 -m pip install --no-cache-dir pycolmap-cuda12>=4.2.1 boto3 types-PyYAML
+
+# Copy application source code
+COPY app ./app
+
+# Set PYTHONPATH
+ENV PYTHONPATH=/app
+
+# Default command: run autonomous polling loop checking Neon DB for QUEUED jobs
+CMD ["python3.11", "-m", "app.worker", "--poll-interval", "3.0"]

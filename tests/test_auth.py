@@ -11,7 +11,14 @@ from app.config import settings
 from app.database import Base, get_db
 from app.core.bootstrap import bootstrap_initial_admin
 
-test_engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+db_url = (settings.DATABASE_URL or "").strip().strip("'\"")
+if db_url.startswith("postgresql://"):
+    db_url = db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+if "sslmode=require" in db_url:
+    db_url = db_url.replace("sslmode=require", "ssl=require")
+db_url = db_url.replace("&channel_binding=require", "").replace("channel_binding=require&", "").replace("channel_binding=require", "")
+
+test_engine = create_async_engine(db_url, poolclass=NullPool)
 TestSessionLocal = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False)
 
 

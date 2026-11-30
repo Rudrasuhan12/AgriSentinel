@@ -70,6 +70,7 @@ async def init_db_tables():
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS heap_height_max_m FLOAT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS topdown_preview_path TEXT;",
             "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS topdown_preview_url TEXT;",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS job_parameters_json TEXT;",
             "ALTER TABLE heap_reconstructions ALTER COLUMN volume_cubic_meters DROP NOT NULL;",
             "ALTER TABLE heap_reconstructions ALTER COLUMN estimated_mass_quintals DROP NOT NULL;"
         ]

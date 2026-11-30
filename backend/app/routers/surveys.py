@@ -16,6 +16,7 @@ from app.models.survey import UAVSurvey, FlightStatus, SurveyImage, ImageSourceT
 from app.schemas.farmer import UAVSurveyResponse
 from app.core.dependencies import get_current_user
 from app.config import settings
+from app.services.storage_service import storage_service
 
 router = APIRouter(tags=["UAV Surveys & Imagery"])
 
@@ -209,16 +210,22 @@ async def upload_survey_images(
         contents = await f.read()
         w, h, blur_score, is_valid, msg = _validate_image_quality(contents)
 
-        safe_name = f"{uuid.uuid4().hex[:8]}_{f.filename.replace(' ', '_')}"
+        raw_filename = f.filename or "image.jpg"
+        safe_name = f"{uuid.uuid4().hex[:8]}_{raw_filename.replace(' ', '_')}"
         file_path = os.path.join(survey_target_dir, safe_name)
         with open(file_path, "wb") as out_file:
             out_file.write(contents)
 
-        file_url = f"/uploads/surveys/{survey_id}/{safe_name}"
+        # Upload to cloud object storage (S3/R2) or local uploads directory
+        remote_key = f"surveys/{survey_id}/{safe_name}"
+        try:
+            file_url = storage_service.upload_file(file_path, remote_key)
+        except Exception as upload_exc:
+            file_url = f"/uploads/surveys/{survey_id}/{safe_name}"
 
         img_record = SurveyImage(
             survey_id=survey_id,
-            filename=f.filename,
+            filename=raw_filename,
             file_path=file_path,
             file_url=file_url,
             source_type=source_type,
@@ -275,8 +282,8 @@ async def list_survey_images(
             "filename": img.filename,
             "file_url": img.file_url,
             "source_type": img.source_type.value,
-            "width": int(img.resolution_width),
-            "height": int(img.resolution_height),
+            "width": img.resolution_width,
+            "height": img.resolution_height,
             "blur_score": round(img.blur_score, 2),
             "is_valid": img.is_valid,
             "created_at": img.created_at.isoformat()

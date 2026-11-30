@@ -8,7 +8,9 @@
 # ------------------------------------------------------------------------------
 .env
 .env.*
-!.env.example
+.env.example
+**/.env.example
+.env*.example
 *.pem
 *.key
 *.cert
@@ -131,6 +133,7 @@ datasets/raw/*
 !datasets/raw/.gitkeep
 datasets/processed/*
 !datasets/processed/.gitkeep
+datasets/monstree_mini6/
 
 # Archives & Large Bundles
 *.zip
@@ -189,3 +192,4 @@ $RECYCLE.BIN/
 *.temp
 scratch/
 tmp/
+.neon

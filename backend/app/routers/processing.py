@@ -1,5 +1,6 @@
 import uuid
 import os
+import json
 import cv2
 import hashlib
 from datetime import datetime, timezone
@@ -107,12 +108,26 @@ async def start_photogrammetric_reconstruction_job(
     res_existing = await db.execute(stmt_existing)
     db_record = res_existing.scalar_one_or_none()
 
+    params_dict = {
+        "scale_marker_id_a": scale_marker_id_a,
+        "scale_marker_id_b": scale_marker_id_b,
+        "scale_target_distance_m": scale_target_distance_m,
+        "scale_check_marker_id_a": scale_check_marker_id_a,
+        "scale_check_marker_id_b": scale_check_marker_id_b,
+        "scale_check_distance_m": scale_check_distance_m,
+        "scale_marker_size_m": scale_marker_size_m,
+        "scale_dictionary_name": scale_dictionary_name,
+        "max_image_size": getattr(settings, "COLMAP_MAX_IMAGE_SIZE", 2000),
+        "cache_size_gb": getattr(settings, "COLMAP_CACHE_SIZE_GB", 8),
+    }
+
     if db_record:
         db_record.job_status = ReconstructionJobStatus.QUEUED
         db_record.error_message = None
         db_record.scale_status = "UNSCALED"
         db_record.volume_cubic_meters = None
         db_record.estimated_mass_quintals = None
+        db_record.job_parameters_json = json.dumps(params_dict)
     else:
         db_record = HeapReconstruction(
             survey_id=survey_id,
@@ -121,30 +136,51 @@ async def start_photogrammetric_reconstruction_job(
             pipeline_engine="PyCOLMAP 4.2.1 + COLMAP CUDA + Open3D",
             total_images_count=len(image_paths),
             volume_cubic_meters=None,
-            estimated_mass_quintals=None
+            estimated_mass_quintals=None,
+            job_parameters_json=json.dumps(params_dict)
         )
         db.add(db_record)
 
     await db.commit()
     await db.refresh(db_record)
 
-    # Dispatch to background task worker
-    background_tasks.add_task(
-        run_reconstruction_job_async,
-        reconstruction_id=db_record.id,
-        survey_id=survey_id,
-        image_paths=image_paths,
-        max_image_size=getattr(settings, "COLMAP_MAX_IMAGE_SIZE", 2000),
-        cache_size_gb=getattr(settings, "COLMAP_CACHE_SIZE_GB", 8),
-        scale_marker_id_a=scale_marker_id_a,
-        scale_marker_id_b=scale_marker_id_b,
-        scale_target_distance_m=scale_target_distance_m,
-        scale_check_marker_id_a=scale_check_marker_id_a,
-        scale_check_marker_id_b=scale_check_marker_id_b,
-        scale_check_distance_m=scale_check_distance_m,
-        scale_marker_size_m=scale_marker_size_m,
-        scale_dictionary_name=scale_dictionary_name
-    )
+    # Dispatch strategy based on PHOTOGRAMMETRY_WORKER_MODE ("local", "queue", "modal")
+    worker_mode = (getattr(settings, "PHOTOGRAMMETRY_WORKER_MODE", "local") or "local").lower()
+
+    if worker_mode == "local":
+        background_tasks.add_task(
+            run_reconstruction_job_async,
+            reconstruction_id=db_record.id,
+            survey_id=survey_id,
+            image_paths=image_paths,
+            max_image_size=params_dict["max_image_size"],
+            cache_size_gb=params_dict["cache_size_gb"],
+            scale_marker_id_a=scale_marker_id_a,
+            scale_marker_id_b=scale_marker_id_b,
+            scale_target_distance_m=scale_target_distance_m,
+            scale_check_marker_id_a=scale_check_marker_id_a,
+            scale_check_marker_id_b=scale_check_marker_id_b,
+            scale_check_distance_m=scale_check_distance_m,
+            scale_marker_size_m=scale_marker_size_m,
+            scale_dictionary_name=scale_dictionary_name
+        )
+    elif worker_mode == "modal":
+        webhook_url = getattr(settings, "MODAL_WEBHOOK_URL", "")
+        if webhook_url:
+            import httpx
+            webhook_secret = getattr(settings, "MODAL_WEBHOOK_SECRET", "")
+            async def _trigger_modal_worker(url: str, recon_id: str, secret: str):
+                try:
+                    headers = {"Content-Type": "application/json"}
+                    if secret:
+                        headers["X-Webhook-Secret"] = secret
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        resp = await client.post(url, json={"reconstruction_id": recon_id}, headers=headers)
+                        if resp.status_code not in (200, 202):
+                            print(f"[MODAL] Warning: Webhook returned HTTP {resp.status_code}: {resp.text}")
+                except Exception as exc:
+                    print(f"[MODAL] Warning: Failed to trigger Modal serverless GPU: {exc}")
+            background_tasks.add_task(_trigger_modal_worker, webhook_url, str(db_record.id), webhook_secret)
 
     return {
         "reconstruction_id": str(db_record.id),

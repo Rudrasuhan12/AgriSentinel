@@ -63,8 +63,21 @@ class Settings(BaseSettings):
             return [str(item) for item in v]
         return ["*"]
 
-    # Uploads directory
+    # Uploads & Cloud Storage
     UPLOAD_DIR: str = "uploads"
+    STORAGE_BACKEND: str = "local"  # "local" or "s3"
+    S3_BUCKET_NAME: str = "agrisentinel-storage"
+    S3_ENDPOINT_URL: str = ""       # e.g. Cloudflare R2 endpoint https://<account>.r2.cloudflarestorage.com
+    S3_REGION_NAME: str = "auto"
+    AWS_ACCESS_KEY_ID: str = ""
+    AWS_SECRET_ACCESS_KEY: str = ""
+    S3_PUBLIC_BASE_URL: str = ""    # e.g. https://cdn.agrisentinel.com or https://pub-<hash>.r2.dev
+
+    # Photogrammetry Worker Mode: "local" (in-process BackgroundTasks), "queue" (decoupled worker), "modal" (Serverless GPU)
+    PHOTOGRAMMETRY_WORKER_MODE: str = "local"
+    MODAL_WEBHOOK_URL: str = ""
+    MODAL_WEBHOOK_SECRET: str = ""
+
     MOCK_OTP_CODE: str = "123456"
 
     # Photogrammetry & Dense MVS

@@ -44,6 +44,19 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
 RECONSTRUCTIONS_DIR = os.path.join(BASE_DIR, "uploads", "reconstructions")
 
 
+def _publish_artifact(local_path: Optional[str], remote_subpath: str) -> Optional[str]:
+    """Uploads artifact to configured storage backend (local or S3/R2) and returns public URL."""
+    if not local_path or not os.path.exists(local_path):
+        return None
+    try:
+        from app.services.storage_service import storage_service
+        return storage_service.upload_file(local_path, remote_subpath)
+    except Exception as exc:
+        logger.warning("Failed to publish artifact %s to storage: %s", local_path, exc)
+        clean = remote_subpath.lstrip("/\\").replace("\\", "/")
+        return f"/uploads/{clean}"
+
+
 def _run_sync_pipeline(
     reconstruction_id_str: str,
     image_paths: List[str],
@@ -404,22 +417,22 @@ async def run_reconstruction_job_async(
         record.mesh_face_count = mesh_res.mesh_face_count
 
         record.point_cloud_ply_path = sfm_res.point_cloud_ply_path
-        record.point_cloud_ply_url = f"/uploads/reconstructions/{recon_id_str}/sparse_points.ply"
+        record.point_cloud_ply_url = _publish_artifact(sfm_res.point_cloud_ply_path, f"reconstructions/{recon_id_str}/sparse_points.ply") or f"/uploads/reconstructions/{recon_id_str}/sparse_points.ply"
         record.dense_points_ply_path = dense_res.dense_ply_path
-        record.dense_points_ply_url = f"/uploads/reconstructions/{recon_id_str}/dense/dense_points.ply"
+        record.dense_points_ply_url = _publish_artifact(dense_res.dense_ply_path, f"reconstructions/{recon_id_str}/dense/dense_points.ply") or f"/uploads/reconstructions/{recon_id_str}/dense/dense_points.ply"
         record.mesh_glb_path = mesh_res.mesh_glb_path
-        record.mesh_glb_url = f"/uploads/reconstructions/{recon_id_str}/heap_mesh.glb"
+        record.mesh_glb_url = _publish_artifact(mesh_res.mesh_glb_path, f"reconstructions/{recon_id_str}/heap_mesh.glb") or f"/uploads/reconstructions/{recon_id_str}/heap_mesh.glb"
         record.mesh_point_cloud_url = record.dense_points_ply_url
 
         if is_scaled:
             record.dense_points_scaled_ply_path = scale_res.scaled_dense_ply_path
-            record.dense_points_scaled_ply_url = f"/uploads/reconstructions/{recon_id_str}/dense_points_scaled.ply"
+            record.dense_points_scaled_ply_url = _publish_artifact(scale_res.scaled_dense_ply_path, f"reconstructions/{recon_id_str}/dense_points_scaled.ply") or f"/uploads/reconstructions/{recon_id_str}/dense_points_scaled.ply"
             record.mesh_scaled_glb_path = scale_res.scaled_mesh_glb_path
-            record.mesh_scaled_glb_url = f"/uploads/reconstructions/{recon_id_str}/heap_mesh_scaled.glb"
+            record.mesh_scaled_glb_url = _publish_artifact(scale_res.scaled_mesh_glb_path, f"reconstructions/{recon_id_str}/heap_mesh_scaled.glb") or f"/uploads/reconstructions/{recon_id_str}/heap_mesh_scaled.glb"
 
         if topdown_info and os.path.exists(topdown_info.get("preview_path", "")):
             record.topdown_preview_path = topdown_info["preview_path"]
-            record.topdown_preview_url = topdown_info["preview_url"]
+            record.topdown_preview_url = _publish_artifact(topdown_info["preview_path"], f"reconstructions/{recon_id_str}/topdown_preview.png") or topdown_info.get("preview_url")
 
         record.error_message = None
         await session.commit()
@@ -523,12 +536,12 @@ async def calibrate_reconstruction_scale_async(
                 record.scale_marker_distance_m = scale_res.target_distance_m
                 record.scale_validation_residual_percent = scale_res.validation_residual_percent
                 record.dense_points_scaled_ply_path = scale_res.scaled_dense_ply_path
-                record.dense_points_scaled_ply_url = f"/uploads/reconstructions/{recon_id_str}/dense_points_scaled.ply"
+                record.dense_points_scaled_ply_url = _publish_artifact(scale_res.scaled_dense_ply_path, f"reconstructions/{recon_id_str}/dense_points_scaled.ply") or f"/uploads/reconstructions/{recon_id_str}/dense_points_scaled.ply"
                 record.mesh_scaled_glb_path = scale_res.scaled_mesh_glb_path
-                record.mesh_scaled_glb_url = f"/uploads/reconstructions/{recon_id_str}/heap_mesh_scaled.glb"
+                record.mesh_scaled_glb_url = _publish_artifact(scale_res.scaled_mesh_glb_path, f"reconstructions/{recon_id_str}/heap_mesh_scaled.glb") or f"/uploads/reconstructions/{recon_id_str}/heap_mesh_scaled.glb"
                 if topdown_info and os.path.exists(topdown_info.get("preview_path", "")):
                     record.topdown_preview_path = topdown_info["preview_path"]
-                    record.topdown_preview_url = topdown_info["preview_url"]
+                    record.topdown_preview_url = _publish_artifact(topdown_info["preview_path"], f"reconstructions/{recon_id_str}/topdown_preview.png") or topdown_info.get("preview_url")
             else:
                 record.scale_status = "UNSCALED"
                 record.error_message = f"[SCALE_CALIBRATION] {scale_res.error_message}"
