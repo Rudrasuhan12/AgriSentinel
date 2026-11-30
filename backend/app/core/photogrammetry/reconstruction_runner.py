@@ -22,7 +22,7 @@ import uuid
 import asyncio
 import logging
 import time
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, cast
 from datetime import datetime, timezone
 
 import numpy as np
@@ -31,10 +31,22 @@ from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
 from app.models.reconstruction import HeapReconstruction, ReconstructionJobStatus
-from app.core.photogrammetry.real_photogrammetry_engine import RealSparsePhotogrammetryService
-from app.core.photogrammetry.colmap_mvs_service import ColmapDenseMVSService
-from app.core.photogrammetry.open3d_mesh_service import Open3DMeshService
-from app.core.photogrammetry.scale_recovery_service import ScaleRecoveryService, ScaleRecoveryResult
+from app.core.photogrammetry.real_photogrammetry_engine import (
+    RealSparsePhotogrammetryService,
+    SparseReconstructionResult
+)
+from app.core.photogrammetry.colmap_mvs_service import (
+    ColmapDenseMVSService,
+    DenseMVSResult
+)
+from app.core.photogrammetry.open3d_mesh_service import (
+    Open3DMeshService,
+    MeshGenerationResult
+)
+from app.core.photogrammetry.scale_recovery_service import (
+    ScaleRecoveryService,
+    ScaleRecoveryResult
+)
 from app.core.photogrammetry.roi_volume_service import ROIVolumeService
 from app.config import settings
 
@@ -381,14 +393,17 @@ async def run_reconstruction_job_async(
             logger.warning("Reconstruction %s marked as FAILED: %s", recon_id_str, record.error_message)
             return
 
-        sfm_res = pipeline_result["sfm_result"]
-        dense_res = pipeline_result["dense_result"]
-        mesh_res = pipeline_result["mesh_result"]
+        sfm_res = cast(SparseReconstructionResult, pipeline_result["sfm_result"])
+        dense_res = cast(DenseMVSResult, pipeline_result["dense_result"])
+        mesh_res = cast(MeshGenerationResult, pipeline_result["mesh_result"])
         scale_res_raw = pipeline_result.get("scale_result")
         scale_res: Optional[ScaleRecoveryResult] = (
             scale_res_raw if isinstance(scale_res_raw, ScaleRecoveryResult) else None
         )
-        topdown_info = pipeline_result.get("topdown_info")
+        topdown_info_raw = pipeline_result.get("topdown_info")
+        topdown_info: Optional[Dict[str, Any]] = (
+            topdown_info_raw if isinstance(topdown_info_raw, dict) else None
+        )
 
         is_scaled = bool(scale_res is not None and scale_res.success)
         record.job_status = ReconstructionJobStatus.COMPLETED_SCALED if is_scaled else ReconstructionJobStatus.COMPLETED_UNSCALED
@@ -424,7 +439,7 @@ async def run_reconstruction_job_async(
         record.mesh_glb_url = _publish_artifact(mesh_res.mesh_glb_path, f"reconstructions/{recon_id_str}/heap_mesh.glb") or f"/uploads/reconstructions/{recon_id_str}/heap_mesh.glb"
         record.mesh_point_cloud_url = record.dense_points_ply_url
 
-        if is_scaled:
+        if is_scaled and scale_res is not None:
             record.dense_points_scaled_ply_path = scale_res.scaled_dense_ply_path
             record.dense_points_scaled_ply_url = _publish_artifact(scale_res.scaled_dense_ply_path, f"reconstructions/{recon_id_str}/dense_points_scaled.ply") or f"/uploads/reconstructions/{recon_id_str}/dense_points_scaled.ply"
             record.mesh_scaled_glb_path = scale_res.scaled_mesh_glb_path
@@ -482,7 +497,7 @@ async def calibrate_reconstruction_scale_async(
     scaled_glb = os.path.join(output_dir, "heap_mesh_scaled.glb")
 
     scale_service = ScaleRecoveryService(dictionary_name=dictionary_name)
-    scale_res = await asyncio.to_thread(
+    scale_res: ScaleRecoveryResult = await asyncio.to_thread(
         scale_service.recover_metric_scale,
         sparse_model_dir=undistorted_sparse,
         images_dir=undistorted_images,
