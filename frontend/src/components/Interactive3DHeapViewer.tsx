@@ -51,7 +51,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
   const modelGroupRef = useRef<THREE.Group | null>(null);
 
   // UI Interactive States
-  const [viewMode, setViewMode] = useState<'hybrid' | 'points' | 'wireframe'>('hybrid');
+  const [viewMode, setViewMode] = useState<'elevation' | 'harvest' | 'points' | 'wireframe'>('elevation');
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
   const [isLoadingMesh, setIsLoadingMesh] = useState<boolean>(false);
   const [meshLoadError, setMeshLoadError] = useState<string | null>(null);
@@ -104,7 +104,6 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
 
     const scene = new THREE.Scene();
     sceneRef.current = scene;
-    scene.fog = new THREE.FogExp2(0x0a0d0c, 0.06);
 
     const camera = new THREE.PerspectiveCamera(45, width / heightPx, 0.1, 100);
     cameraRef.current = camera;
@@ -122,30 +121,34 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
     modelGroupRef.current = modelGroup;
     scene.add(modelGroup);
 
-    // Lights
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.8);
+    // Bright 3-Point Studio Lighting
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.4);
     scene.add(ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(0xb8ee3b, 1.2);
-    dirLight.position.set(5, 10, 7);
-    scene.add(dirLight);
+    const keySunLight = new THREE.DirectionalLight(0xfffaed, 2.0);
+    keySunLight.position.set(7, 14, 8);
+    scene.add(keySunLight);
 
-    const fillLight = new THREE.DirectionalLight(0x34d399, 0.6);
-    fillLight.position.set(-5, 6, -5);
-    scene.add(fillLight);
+    const fillSkyLight = new THREE.DirectionalLight(0xbae6fd, 1.1);
+    fillSkyLight.position.set(-7, 10, -6);
+    scene.add(fillSkyLight);
+
+    const groundBounce = new THREE.DirectionalLight(0xa7f3d0, 0.6);
+    groundBounce.position.set(0, -5, 2);
+    scene.add(groundBounce);
 
     // Ground Datum Plane Grid
-    const gridHelper = new THREE.GridHelper(10, 20, 0xb8ee3b, 0x1c3829);
+    const gridHelper = new THREE.GridHelper(10, 20, 0x10b981, 0x334155);
     gridHelper.position.y = 0;
     scene.add(gridHelper);
 
     // Ground circular bounding ring
     const ringGeo = new THREE.RingGeometry(2.35, 2.4, 64);
     const ringMat = new THREE.MeshBasicMaterial({ 
-      color: 0xb8ee3b, 
+      color: 0x10b981, 
       side: THREE.DoubleSide, 
       transparent: true, 
-      opacity: 0.35 
+      opacity: 0.45 
     });
     const ringMesh = new THREE.Mesh(ringGeo, ringMat);
     ringMesh.rotation.x = Math.PI / 2;
@@ -256,19 +259,26 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
         setIsLoadingMesh(false);
         const loadedModel = gltf.scene;
 
-        // Compute Bounding Box to Center Model at origin & ground plane
-        const box = new THREE.Box3().setFromObject(loadedModel);
-        const center = box.getCenter(new THREE.Vector3());
-        const size = box.getSize(new THREE.Vector3());
+        // Auto-normalize and center the model
+        const rawBox = new THREE.Box3().setFromObject(loadedModel);
+        const rawSize = rawBox.getSize(new THREE.Vector3());
+        const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z);
 
-        loadedModel.position.x = -center.x;
-        loadedModel.position.y = -box.min.y; // Sit on ground plane y = 0
-        loadedModel.position.z = -center.z;
+        if (maxDim > 0) {
+          const targetSpan = 5.0;
+          const scaleFactor = targetSpan / maxDim;
+          loadedModel.scale.set(scaleFactor, scaleFactor, scaleFactor);
 
-        // Auto-frame camera based on model size
-        const maxDim = Math.max(size.x, size.y, size.z);
-        sphericalRef.current.radius = Math.max(5, maxDim * 2.2);
-        updateCameraPosition();
+          const scaledBox = new THREE.Box3().setFromObject(loadedModel);
+          const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
+          loadedModel.position.x = -scaledCenter.x;
+          loadedModel.position.y = -scaledBox.min.y;
+          loadedModel.position.z = -scaledCenter.z;
+
+          sphericalRef.current.radius = 7.5;
+          sphericalRef.current.phi = Math.PI / 3.0;
+          updateCameraPosition();
+        }
 
         // Traverse meshes to configure materials & view modes
         loadedModel.traverse((child) => {
@@ -277,28 +287,69 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
             mesh.castShadow = false;
             mesh.receiveShadow = false;
 
+            // Compute vertex elevation coloring
+            const pos = mesh.geometry.attributes.position;
+            if (pos && pos.count > 0) {
+              let minY = Infinity;
+              let maxY = -Infinity;
+              for (let i = 0; i < pos.count; i++) {
+                const y = pos.getY(i);
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
+              const heightRange = Math.max(0.0001, maxY - minY);
+              const colors = new Float32Array(pos.count * 3);
+              const colorBase = new THREE.Color(0x16a34a); // Lush field green
+              const colorMid = new THREE.Color(0xeab308);  // Harvest gold
+              const colorPeak = new THREE.Color(0xf97316); // Sunlit apex orange
+              const tempCol = new THREE.Color();
+
+              for (let i = 0; i < pos.count; i++) {
+                const t = Math.max(0, Math.min(1, (pos.getY(i) - minY) / heightRange));
+                if (t < 0.5) {
+                  tempCol.lerpColors(colorBase, colorMid, t / 0.5);
+                } else {
+                  tempCol.lerpColors(colorMid, colorPeak, (t - 0.5) / 0.5);
+                }
+                colors[i * 3] = tempCol.r;
+                colors[i * 3 + 1] = tempCol.g;
+                colors[i * 3 + 2] = tempCol.b;
+              }
+              mesh.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+              mesh.geometry.computeVertexNormals();
+            }
+
             if (viewMode === 'wireframe') {
               mesh.material = new THREE.MeshBasicMaterial({
-                color: 0xb8ee3b,
+                color: 0xfacc15,
                 wireframe: true
               });
             } else if (viewMode === 'points') {
-              // Convert geometry to points
               const ptsMat = new THREE.PointsMaterial({
-                color: 0xb8ee3b,
-                size: 0.04
+                vertexColors: true,
+                size: 0.05,
+                sizeAttenuation: true
               });
               const pts = new THREE.Points(mesh.geometry, ptsMat);
               pts.position.copy(mesh.position);
               group.add(pts);
               mesh.visible = false;
-            } else {
-              // Hybrid: Shaded with agricultural tint
+            } else if (viewMode === 'harvest') {
               mesh.material = new THREE.MeshStandardMaterial({
-                color: 0x2e5c3e,
-                roughness: 0.65,
-                metalness: 0.1,
-                side: THREE.DoubleSide
+                color: 0xd97706,
+                roughness: 0.45,
+                metalness: 0.05,
+                side: THREE.DoubleSide,
+                flatShading: true
+              });
+            } else {
+              // Elevation / Hypsometric false-color
+              mesh.material = new THREE.MeshStandardMaterial({
+                vertexColors: true,
+                roughness: 0.4,
+                metalness: 0.05,
+                side: THREE.DoubleSide,
+                flatShading: true
               });
             }
           }
@@ -416,6 +467,23 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
         style={{ height }}
         className="w-full cursor-grab active:cursor-grabbing bg-radial from-slate-900 via-slate-950 to-slate-950" 
       />
+
+      {/* Elevation Color Map Legend */}
+      <div className="absolute top-16 left-4 pointer-events-none z-10 hidden sm:flex flex-col gap-1 p-2 rounded-lg bg-slate-900/80 border border-gray-800 text-[9px] font-mono shadow-md backdrop-blur-xs">
+        <div className="font-bold text-gray-300 uppercase tracking-wider mb-0.5">3D Elevation Key</div>
+        <div className="flex items-center gap-1.5 text-orange-400">
+          <div className="w-2.5 h-2.5 rounded-xs bg-[#f97316]" />
+          <span>Heap Apex (Peak)</span>
+        </div>
+        <div className="flex items-center gap-1.5 text-yellow-300">
+          <div className="w-2.5 h-2.5 rounded-xs bg-[#eab308]" />
+          <span>Crop Mass (Slope)</span>
+        </div>
+        <div className="flex items-center gap-1.5 text-emerald-400">
+          <div className="w-2.5 h-2.5 rounded-xs bg-[#16a34a]" />
+          <span>Ground Plane (0 m)</span>
+        </div>
+      </div>
 
       {/* Top Floating HUD: Telemetry & State Badges */}
       <div className="absolute top-4 left-4 right-4 flex items-center justify-between pointer-events-none z-10">
@@ -601,14 +669,24 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
           {/* Mode Switcher */}
           <div className="glass-panel p-1 rounded-lg border border-gray-800 flex items-center gap-1 shadow-lg bg-slate-900/80">
             <button
-              onClick={() => setViewMode('hybrid')}
+              onClick={() => setViewMode('elevation')}
               className={`px-2.5 py-1 rounded text-[10px] font-mono uppercase transition-colors ${
-                viewMode === 'hybrid'
-                  ? 'bg-slate-800 text-[#b8ee3b] font-semibold border border-lime-500/30'
+                viewMode === 'elevation'
+                  ? 'bg-emerald-600 text-white font-bold shadow-xs'
                   : 'text-gray-400 hover:text-gray-200'
               }`}
             >
-              Hybrid
+              Elevation
+            </button>
+            <button
+              onClick={() => setViewMode('harvest')}
+              className={`px-2.5 py-1 rounded text-[10px] font-mono uppercase transition-colors ${
+                viewMode === 'harvest'
+                  ? 'bg-amber-600 text-white font-bold shadow-xs'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              Harvest
             </button>
             <button
               onClick={() => setViewMode('points')}
