@@ -13,6 +13,7 @@ import {
   X,
   Undo2
 } from 'lucide-react';
+import { api } from '../api/client';
 
 interface Interactive3DHeapViewerProps {
   height?: string;
@@ -428,21 +429,15 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
     setVolumeError(null);
 
     try {
-      const resp = await fetch(`/api/processing/reconstruction/${reconstructionId}/compute-volume`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await api.post<any>(
+        `/api/processing/reconstruction/${reconstructionId}/compute-volume`,
+        {
           roi_polygon: roiPoints.map((p) => [p.x, p.y]),
           is_pixel_coords: true,
           bulk_density_kg_m3: 578.0,
           bulk_density_calibrated: true
-        })
-      });
-
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.detail || 'Volume calculation failed');
-      }
+        }
+      );
 
       setCurrentVolume(data.volume_cubic_meters);
       setCurrentMass(data.estimated_mass_quintals);
@@ -452,7 +447,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
         onVolumeCalculated(data);
       }
     } catch (err: any) {
-      setVolumeError(err.message || 'Volume calculation failed.');
+      setVolumeError(err.response?.data?.detail || err.message || 'Volume calculation failed.');
     } finally {
       setIsComputingVolume(false);
     }

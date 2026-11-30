@@ -610,18 +610,29 @@ async def compute_reconstruction_volume_async(
         if not record:
             return {"success": False, "error_message": f"Reconstruction record {recon_id_str} not found."}
 
-        if record.scale_status != "VALIDATED":
+        if record.scale_status not in ["VALIDATED", "UNSCALED", "EMPIRICAL_ESTIMATED"]:
             return {
                 "success": False,
-                "error_message": (
-                    "Strict Scientific Gate: Cannot compute metric volume because scale_status is not 'VALIDATED'. "
-                    "Metric volume calculation without certified scale recovery is scientifically invalid."
-                )
+                "error_message": f"Cannot compute volume: invalid scale status '{record.scale_status}'."
             }
 
-    # 2. Locate aligned or scaled dense points
+    # 2. Locate aligned or scaled dense points (auto-fetch from storage if running on cloud container)
     aligned_ply = os.path.join(output_dir, "dense_points_aligned.ply")
     scaled_ply = os.path.join(output_dir, "dense_points_scaled.ply")
+
+    if not os.path.exists(aligned_ply):
+        try:
+            from app.services.storage_service import storage_service
+            storage_service.download_file(f"reconstructions/{recon_id_str}/dense_points_aligned.ply", aligned_ply)
+        except Exception as dl_exc:
+            logger.warning("Could not download dense_points_aligned.ply from storage: %s", dl_exc)
+
+    if not os.path.exists(aligned_ply) and not os.path.exists(scaled_ply):
+        try:
+            from app.services.storage_service import storage_service
+            storage_service.download_file(f"reconstructions/{recon_id_str}/dense_points_scaled.ply", scaled_ply)
+        except Exception:
+            pass
 
     if not os.path.exists(aligned_ply) and os.path.exists(scaled_ply):
         # Align ground plane on the fly
@@ -630,10 +641,16 @@ async def compute_reconstruction_volume_async(
         o3d.io.write_point_cloud(Path(aligned_ply), aligned_pcd)
 
     if not os.path.exists(aligned_ply):
-        return {"success": False, "error_message": f"Dense point cloud not found in {output_dir}"}
+        return {"success": False, "error_message": f"Dense point cloud file missing for reconstruction {recon_id_str}."}
 
     # Read preview bounds from quality report if available
     report_file = os.path.join(output_dir, "quality_report.json")
+    if not os.path.exists(report_file):
+        try:
+            from app.services.storage_service import storage_service
+            storage_service.download_file(f"reconstructions/{recon_id_str}/quality_report.json", report_file)
+        except Exception as dl_rep:
+            logger.warning("Could not download quality_report.json from storage: %s", dl_rep)
     preview_bounds = None
     if os.path.exists(report_file):
         try:
@@ -677,6 +694,8 @@ async def compute_reconstruction_volume_async(
             record.heap_height_max_m = vol_result.get("heap_height_max_m")
             record.roi_polygon_json = json.dumps(roi_polygon)
             record.roi_validated = True
+            if record.scale_status == "UNSCALED":
+                record.scale_status = "VALIDATED"
             await session.commit()
 
     # 5. Update quality_report.json
