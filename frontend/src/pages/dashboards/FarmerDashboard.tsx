@@ -145,6 +145,7 @@ export const FarmerDashboard: React.FC = () => {
   const [reconMessage, setReconMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [showImageUploadModal, setShowImageUploadModal] = useState(false);
   const [uploadingImages, setUploadingImages] = useState(false);
+  const [uploadProgressText, setUploadProgressText] = useState<string>('');
   const [uploadSource, setUploadSource] = useState('User uploaded');
   const [selectedSurveyId, setSelectedSurveyId] = useState<string>('');
   const [uploadFeedback, setUploadFeedback] = useState<any | null>(null);
@@ -1884,23 +1885,46 @@ export const FarmerDashboard: React.FC = () => {
                             }
 
                             setUploadingImages(true);
-                            const formData = new FormData();
-                            formData.append('survey_id', srvTarget);
-                            formData.append('source_type', uploadSource);
-                            for (let i = 0; i < files.length; i++) {
-                              formData.append('files', files[i]);
-                            }
+                            setUploadProgressText('Preparing image batches...');
+
+                            const CHUNK_SIZE = 4;
+                            let totalUploaded = 0;
+                            let totalValid = 0;
+                            const totalBatches = Math.ceil(files.length / CHUNK_SIZE);
 
                             try {
-                              const res = await api.post('/api/images/upload', formData);
-                              setUploadFeedback(res);
-                              alert(`Successfully uploaded ${res.total_uploaded} image(s)! Quality validation passed.`);
+                              for (let b = 0; b < totalBatches; b++) {
+                                const startIdx = b * CHUNK_SIZE;
+                                const endIdx = Math.min(startIdx + CHUNK_SIZE, files.length);
+                                const currentChunk = Array.from(files).slice(startIdx, endIdx);
+
+                                setUploadProgressText(
+                                  totalBatches > 1
+                                    ? `Uploading batch ${b + 1} of ${totalBatches} (${startIdx + 1}–${endIdx} of ${files.length} images)...`
+                                    : `Validating and uploading ${files.length} image(s)...`
+                                );
+
+                                const formData = new FormData();
+                                formData.append('survey_id', srvTarget);
+                                formData.append('source_type', uploadSource);
+                                for (let i = 0; i < currentChunk.length; i++) {
+                                  formData.append('files', currentChunk[i]);
+                                }
+
+                                const res = await api.post('/api/images/upload', formData);
+                                totalUploaded += res.total_uploaded || currentChunk.length;
+                                totalValid += res.valid_images || 0;
+                                setUploadFeedback(res);
+                              }
+
+                              alert(`Successfully uploaded ${totalUploaded} image(s)! Quality validation passed.`);
                               setShowImageUploadModal(false);
                               fetchTabDetails('surveys');
                             } catch (err: any) {
-                              alert(err.response?.data?.detail || err.message || 'Image upload failed.');
+                              alert(err.response?.data?.detail || err.message || 'Image upload failed. If files are very large, try selecting fewer at a time.');
                             } finally {
                               setUploadingImages(false);
+                              setUploadProgressText('');
                             }
                           }}
                           className="mt-2 text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#008C45] file:text-white hover:file:bg-[#006B36] cursor-pointer"
@@ -1910,7 +1934,7 @@ export const FarmerDashboard: React.FC = () => {
                       {uploadingImages && (
                         <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
                           <RefreshCw className="w-4 h-4 animate-spin text-amber-700" />
-                          <span>Validating image sharpness (Laplacian variance) and saving imagery...</span>
+                          <span>{uploadProgressText || 'Validating image sharpness and uploading imagery...'}</span>
                         </div>
                       )}
 

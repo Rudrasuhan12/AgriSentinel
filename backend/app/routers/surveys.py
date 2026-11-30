@@ -28,21 +28,36 @@ os.makedirs(UPLOAD_SURVEY_DIR, exist_ok=True)
 def _validate_image_quality(file_bytes: bytes) -> tuple[int, int, float, bool, str]:
     """
     Validate image:
-    1. Decode image
+    1. Decode image safely
     2. Check resolution >= 300x300
-    3. Measure Laplacian variance (blur detection threshold >= 25.0)
+    3. Measure Laplacian variance using downsampled float32 to prevent memory spikes on cloud instances
     """
     nparr = np.frombuffer(file_bytes, np.uint8)
     img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    del nparr
     if img is None:
         return 0, 0, 0.0, False, "Corrupted or unsupported image file format."
 
     h, w = img.shape[:2]
     if h < 300 or w < 300:
+        del img
         return w, h, 0.0, False, f"Resolution {w}x{h} px is below minimum threshold (300x300 px)."
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    blur_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    del img  # Free decoded RGB buffer immediately
+
+    # Downsample large images for blur evaluation (reduces RAM from 130MB to ~3MB per image)
+    max_dim = max(h, w)
+    if max_dim > 1024:
+        scale = 1024.0 / max_dim
+        small_gray = cv2.resize(gray, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        del gray
+    else:
+        small_gray = gray
+
+    blur_score = float(cv2.Laplacian(small_gray, cv2.CV_32F).var())
+    del small_gray
+
     is_valid = blur_score >= 25.0
     reason = "Image meets quality criteria" if is_valid else f"Image is blurry (Laplacian variance {blur_score:.1f} < 25.0)."
 
@@ -215,6 +230,7 @@ async def upload_survey_images(
         file_path = os.path.join(survey_target_dir, safe_name)
         with open(file_path, "wb") as out_file:
             out_file.write(contents)
+        del contents
 
         # Upload to cloud object storage (S3/R2) or local uploads directory
         remote_key = f"surveys/{survey_id}/{safe_name}"
