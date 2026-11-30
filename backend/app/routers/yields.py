@@ -343,9 +343,11 @@ async def download_yield_report_pdf(
 
     cert_num, verified_yield, crop_var, season, v_hash, issue_dt, p_id, r_id, f_id = cert_row
 
-    # Access control: check ownership via pure string comparison
-    curr_user_id = str(current_user.__dict__.get("id", ""))
-    if str(f_id) != curr_user_id:
+    # Access control: check ownership or administrative role
+    curr_user_id = str(getattr(current_user, "id", "") or current_user.__dict__.get("id", ""))
+    user_role = str(getattr(current_user, "role", "") or current_user.__dict__.get("role", "")).upper()
+    is_privileged = "ADMIN" in user_role or "GOVERNMENT" in user_role
+    if str(f_id) != curr_user_id and not is_privileged:
         raise HTTPException(status_code=403, detail="Unauthorized access to this report.")
 
     p_stmt = select(
@@ -375,8 +377,8 @@ async def download_yield_report_pdf(
             vol_m3 = float(r_row[0]) if r_row[0] else vol_m3
             bulk_density = float(r_row[1]) if r_row[1] else bulk_density
 
-    farmer_email = str(current_user.__dict__.get("email", ""))
-    farmer_name = farmer_email.split('@')[0].capitalize() if farmer_email else "Registered Farmer"
+    farmer_email = str(getattr(current_user, "email", "") or "")
+    farmer_name = farmer_email.split('@')[0].replace('.', ' ').capitalize() if farmer_email else "Registered Farmer"
     yield_q_ac = float(verified_yield) / area_acres if area_acres > 0 else 0.0
 
     pdf_bytes = generate_harvest_assessment_pdf(

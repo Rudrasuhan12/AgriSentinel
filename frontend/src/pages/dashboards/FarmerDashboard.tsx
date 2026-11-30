@@ -138,6 +138,7 @@ export const FarmerDashboard: React.FC = () => {
   const [surveys, setSurveys] = useState<any[]>([]);
   const [reconstructions, setReconstructions] = useState<any[]>([]);
   const [certificates, setCertificates] = useState<any[]>([]);
+  const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
   const [supportContacts, setSupportContacts] = useState<any[]>([]);
   const [satelliteData, setSatelliteData] = useState<any | null>(null);
 
@@ -1775,14 +1776,11 @@ export const FarmerDashboard: React.FC = () => {
 
                       <div className="flex items-center gap-2 self-start lg:self-auto">
                         <button 
+                          disabled={downloadingCertId === c.id}
                           onClick={async () => {
                             try {
-                              const token = localStorage.getItem("agrisentinel_token") || sessionStorage.getItem("agrisentinel_token");
-                              const response = await fetch(`/api/yield-estimates/${c.id}/pdf`, {
-                                headers: token ? { Authorization: `Bearer ${token}` } : {}
-                              });
-                              if (!response.ok) throw new Error("Failed to generate PDF report");
-                              const blob = await response.blob();
+                              setDownloadingCertId(c.id);
+                              const blob = await api.downloadBlob(`/api/yield-estimates/${c.id}/pdf`);
                               const url = window.URL.createObjectURL(blob);
                               const a = document.createElement("a");
                               a.href = url;
@@ -1793,12 +1791,18 @@ export const FarmerDashboard: React.FC = () => {
                               document.body.removeChild(a);
                             } catch (err: any) {
                               alert(`Could not download PDF: ${err.message}`);
+                            } finally {
+                              setDownloadingCertId(null);
                             }
                           }}
-                          className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#008C45] to-[#006B36] text-white text-xs font-semibold flex items-center gap-2 shadow-xs hover:shadow-md transition-all cursor-pointer"
+                          className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#008C45] to-[#006B36] text-white text-xs font-semibold flex items-center gap-2 shadow-xs hover:shadow-md transition-all cursor-pointer disabled:opacity-50"
                         >
-                          <FileCheck className="w-4 h-4" />
-                          <span>Download Assessment PDF</span>
+                          {downloadingCertId === c.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <FileCheck className="w-4 h-4" />
+                          )}
+                          <span>{downloadingCertId === c.id ? 'Generating PDF...' : 'Download Assessment PDF'}</span>
                         </button>
                       </div>
                     </div>

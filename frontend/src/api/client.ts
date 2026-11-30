@@ -101,6 +101,37 @@ export async function apiRequest<T = any>(
   return response.json();
 }
 
+export async function downloadBlob(endpoint: string, options: RequestInit = {}): Promise<Blob> {
+  const token = localStorage.getItem("agrisentinel_token") || sessionStorage.getItem("agrisentinel_token");
+
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string> || {}),
+  };
+
+  if (token && !headers["Authorization"]) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const fullUrl = buildApiUrl(endpoint);
+  const response = await fetch(fullUrl, {
+    ...options,
+    headers,
+  });
+
+  if (!response.ok) {
+    let errorDetail = "Failed to download file.";
+    try {
+      const errorData = await response.json();
+      errorDetail = errorData.detail || errorData.message || JSON.stringify(errorData);
+    } catch {
+      errorDetail = response.statusText || errorDetail;
+    }
+    throw new Error(errorDetail);
+  }
+
+  return response.blob();
+}
+
 export const api = {
   get: <T = any>(endpoint: string, options?: RequestInit) => 
     apiRequest<T>(endpoint, { ...options, method: 'GET' }),
@@ -112,6 +143,7 @@ export const api = {
       body: isFormData ? body : (body ? JSON.stringify(body) : undefined) 
     });
   },
+  downloadBlob: (endpoint: string, options?: RequestInit) => downloadBlob(endpoint, options),
   upload: <T = any>(endpoint: string, formData: FormData, options?: RequestInit) => 
     apiRequest<T>(endpoint, {
       ...options,
