@@ -90,7 +90,7 @@ async def get_farmer_dashboard_summary(
                 village=p.village,
                 primary_crop=p.primary_crop,
                 area_acres=round(p.area_acres, 2),
-                geojson_geometry=p.geojson_geometry,
+                geojson_geometry=p.geojson_geometry if isinstance(p.geojson_geometry, dict) else None,
                 cadastral_source=p.cadastral_source,
                 verification_status=p.verification_status.value,
                 created_at=p.created_at.isoformat(),
@@ -196,7 +196,7 @@ async def get_farmer_dashboard_summary(
 
 
 def extract_bbox(geojson_geom):
-    if not geojson_geom or "coordinates" not in geojson_geom:
+    if not isinstance(geojson_geom, dict) or "coordinates" not in geojson_geom:
         return None
     coords = geojson_geom.get("coordinates", [])
     if not coords or len(coords) == 0:
@@ -248,7 +248,7 @@ async def list_farmer_parcels(
                 calculated_area_acres=round(p.calculated_area_acres, 2) if p.calculated_area_acres is not None else None,
                 farmer_entered_area=round(p.farmer_entered_area, 2) if p.farmer_entered_area is not None else None,
                 cadastral_reference=p.cadastral_reference,
-                geojson_geometry=p.geojson_geometry,
+                geojson_geometry=p.geojson_geometry if isinstance(p.geojson_geometry, dict) else None,
                 bbox=bbox,
                 cadastral_source=p.cadastral_source,
                 verification_status=p.verification_status.value,
@@ -305,7 +305,7 @@ async def get_farmer_parcel(
         calculated_area_acres=round(p.calculated_area_acres, 2) if p.calculated_area_acres is not None else None,
         farmer_entered_area=round(p.farmer_entered_area, 2) if p.farmer_entered_area is not None else None,
         cadastral_reference=p.cadastral_reference,
-        geojson_geometry=p.geojson_geometry,
+        geojson_geometry=p.geojson_geometry if isinstance(p.geojson_geometry, dict) else None,
         bbox=bbox,
         cadastral_source=p.cadastral_source,
         verification_status=p.verification_status.value,
@@ -386,7 +386,7 @@ async def register_farmer_parcel(
     postgis_geom = None
     calculated_area = payload.area_acres
 
-    if payload.geojson_geometry:
+    if payload.geojson_geometry and isinstance(payload.geojson_geometry, dict):
         coords = payload.geojson_geometry.get("coordinates", [])
         if not coords or not isinstance(coords, list) or len(coords) == 0:
             raise HTTPException(
@@ -446,20 +446,23 @@ async def register_farmer_parcel(
 
     # Compute precise geodesic area from geometry
     calculated_polygon_acres = None
-    if postgis_geom:
+    if postgis_geom and isinstance(payload.geojson_geometry, dict):
         try:
             poly_shape = shape(payload.geojson_geometry)
             # Shoelace geodesic area calculation approximation
-            coords = payload.geojson_geometry["coordinates"][0]
-            R = 6378137
-            total = 0.0
-            for i in range(len(coords) - 1):
-                p1, p2 = coords[i], coords[i + 1]
-                lat1, lat2 = (p1[1] * 3.141592653589793) / 180, (p2[1] * 3.141592653589793) / 180
-                lon1, lon2 = (p1[0] * 3.141592653589793) / 180, (p2[0] * 3.141592653589793) / 180
-                total += (lon2 - lon1) * (2 + __import__('math').sin(lat1) + __import__('math').sin(lat2))
-            area_m2 = abs((total * R * R) / 2.0)
-            calculated_polygon_acres = round(area_m2 * 0.000247105, 2)
+            coords = payload.geojson_geometry.get("coordinates", [[]])[0]
+            if coords and len(coords) > 1:
+                R = 6378137
+                total = 0.0
+                for i in range(len(coords) - 1):
+                    p1, p2 = coords[i], coords[i + 1]
+                    lat1, lat2 = (p1[1] * 3.141592653589793) / 180, (p2[1] * 3.141592653589793) / 180
+                    lon1, lon2 = (p1[0] * 3.141592653589793) / 180, (p2[0] * 3.141592653589793) / 180
+                    total += (lon2 - lon1) * (2 + __import__('math').sin(lat1) + __import__('math').sin(lat2))
+                area_m2 = abs((total * R * R) / 2.0)
+                calculated_polygon_acres = round(area_m2 * 0.000247105, 2)
+            else:
+                calculated_polygon_acres = round(payload.area_acres, 2)
         except Exception:
             calculated_polygon_acres = round(payload.area_acres, 2)
 
@@ -523,7 +526,7 @@ async def register_farmer_parcel(
         calculated_area_acres=new_parcel.calculated_area_acres,
         farmer_entered_area=new_parcel.farmer_entered_area,
         cadastral_reference=new_parcel.cadastral_reference,
-        geojson_geometry=new_parcel.geojson_geometry,
+        geojson_geometry=new_parcel.geojson_geometry if isinstance(new_parcel.geojson_geometry, dict) else None,
         bbox=bbox,
         cadastral_source=new_parcel.cadastral_source,
         verification_status=new_parcel.verification_status.value,
@@ -553,7 +556,7 @@ async def query_parcel_satellite_imagery(
 
     # Calculate bounding box from GeoJSON if available, else standard district centroid bbox
     bbox = [85.80, 20.40, 85.95, 20.55] # Default Cuttack region bbox
-    if parcel.geojson_geometry and "coordinates" in parcel.geojson_geometry:
+    if isinstance(parcel.geojson_geometry, dict) and "coordinates" in parcel.geojson_geometry:
         try:
             poly = shape(parcel.geojson_geometry)
             minx, miny, maxx, maxy = poly.bounds
