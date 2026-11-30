@@ -561,6 +561,20 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
               <>
                 {currentVolume.toFixed(2)} <span className="text-xs font-mono text-[#b8ee3b]">m³</span>
               </>
+            ) : currentStatus === 'QUEUED' ? (
+              <span className="text-sm text-cyan-400 font-semibold flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Queued on Cloud GPU...
+              </span>
+            ) : currentStatus === 'SPARSE_SFM' ? (
+              <span className="text-sm text-emerald-400 font-semibold flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> SfM Triangulation...
+              </span>
+            ) : currentStatus === 'DENSE_MVS' || currentStatus === 'MESH_EXPORT' ? (
+              <span className="text-sm text-emerald-400 font-semibold flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> 3D Surface Meshing...
+              </span>
+            ) : currentStatus === 'FAILED' ? (
+              <span className="text-sm text-rose-400 font-semibold">Processing Failed</span>
             ) : (
               <span className="text-base text-amber-400 font-semibold">Withheld (Uncalibrated)</span>
             )}
@@ -569,6 +583,8 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
           <div className="flex items-center gap-2 text-[10px] text-gray-400 mt-1.5">
             {currentMass !== null ? (
               <span>Mass: <strong className="text-emerald-400">{currentMass.toFixed(1)} Q</strong></span>
+            ) : ['QUEUED', 'SPARSE_SFM', 'DENSE_MVS', 'MESH_EXPORT'].includes(currentStatus) ? (
+              <span>Mass: <strong className="text-cyan-400">Processing in Cloud...</strong></span>
             ) : (
               <span>Mass: <strong className="text-gray-500">Uncalibrated</strong></span>
             )}

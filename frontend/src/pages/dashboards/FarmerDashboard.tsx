@@ -37,7 +37,8 @@ import {
   Cpu,
   FolderUp,
   CheckCircle,
-  Ruler
+  Ruler,
+  Loader2
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { InteractiveGISParcelMap } from '../../components/gis/InteractiveGISParcelMap';
@@ -289,7 +290,13 @@ export const FarmerDashboard: React.FC = () => {
           const status = await api.get<any>(`/api/processing/reconstruction/${reconId}/status`);
           const jobState = status.job_status;
 
-          if (jobState === 'SPARSE_SFM') {
+          if (jobState === 'QUEUED') {
+            const elapsedSec = Math.round(attempts * (pollIntervalMs / 1000));
+            setReconMessage({
+              text: `[Stage 1/4] Job Queued in GPU Cluster... Waiting for GPU node to start (${elapsedSec}s elapsed).`,
+              type: 'success'
+            });
+          } else if (jobState === 'SPARSE_SFM') {
             setReconMessage({
               text: `[Stage 2] PyCOLMAP Sparse SfM running... (${status.counts?.aligned_images || 0}/${status.counts?.total_images || 0} images aligned)`,
               type: 'success'
@@ -1193,6 +1200,18 @@ export const FarmerDashboard: React.FC = () => {
                   )}
 
                   <button
+                    onClick={async () => {
+                      await fetchTabDetails('reconstructions');
+                      await fetchSummary();
+                    }}
+                    title="Refresh current reconstruction and cloud GPU worker status"
+                    className="px-3.5 py-2.5 rounded-xl border border-[#E2E9E4] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4 text-[#008C45]" />
+                    <span>Sync Status</span>
+                  </button>
+
+                  <button
                     onClick={exportYieldCSV}
                     className="px-3.5 py-2.5 rounded-xl border border-[#E2E9E4] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer"
                   >
@@ -1215,6 +1234,57 @@ export const FarmerDashboard: React.FC = () => {
                     <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
                   )}
                   <span>{reconMessage.text}</span>
+                </div>
+              )}
+
+              {/* Live Multi-Stage Photogrammetry Pipeline Progress Card */}
+              {latestRecon && ['QUEUED', 'SPARSE_SFM', 'DENSE_MVS', 'MESH_EXPORT'].includes(latestRecon.job_status) && (
+                <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-950 via-slate-900 to-teal-950 border border-emerald-500/40 text-white shadow-md space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 text-emerald-400 animate-spin" />
+                      <span className="text-xs font-bold font-mono tracking-wider text-emerald-300 uppercase">
+                        Photogrammetry Pipeline Status: {latestRecon.job_status}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-emerald-400/90 bg-emerald-950/80 px-2.5 py-1 rounded-full border border-emerald-800">
+                      Typical GPU Latency: 2–6 mins
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+                    <div className={`p-2.5 rounded-xl border ${latestRecon.job_status === 'QUEUED' ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200' : 'bg-slate-800/60 border-slate-700 text-slate-400'}`}>
+                      <div className="font-bold flex items-center gap-1.5">
+                        {latestRecon.job_status === 'QUEUED' && <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />}
+                        <span>1. GPU Allocation</span>
+                      </div>
+                      <div className="text-[9px] mt-0.5 opacity-80">{latestRecon.job_status === 'QUEUED' ? 'Awaiting Kaggle T4' : 'Allocated'}</div>
+                    </div>
+
+                    <div className={`p-2.5 rounded-xl border ${latestRecon.job_status === 'SPARSE_SFM' ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200' : 'bg-slate-800/60 border-slate-700 text-slate-400'}`}>
+                      <div className="font-bold flex items-center gap-1.5">
+                        {latestRecon.job_status === 'SPARSE_SFM' && <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />}
+                        <span>2. PyCOLMAP SfM</span>
+                      </div>
+                      <div className="text-[9px] mt-0.5 opacity-80">{latestRecon.job_status === 'SPARSE_SFM' ? 'Triangulating Poses' : 'Pending'}</div>
+                    </div>
+
+                    <div className={`p-2.5 rounded-xl border ${latestRecon.job_status === 'DENSE_MVS' ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200' : 'bg-slate-800/60 border-slate-700 text-slate-400'}`}>
+                      <div className="font-bold flex items-center gap-1.5">
+                        {latestRecon.job_status === 'DENSE_MVS' && <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />}
+                        <span>3. Dense Stereo MVS</span>
+                      </div>
+                      <div className="text-[9px] mt-0.5 opacity-80">{latestRecon.job_status === 'DENSE_MVS' ? 'Stereo Depth Fusion' : 'Pending'}</div>
+                    </div>
+
+                    <div className={`p-2.5 rounded-xl border ${latestRecon.job_status === 'MESH_EXPORT' ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200' : 'bg-slate-800/60 border-slate-700 text-slate-400'}`}>
+                      <div className="font-bold flex items-center gap-1.5">
+                        {latestRecon.job_status === 'MESH_EXPORT' && <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />}
+                        <span>4. Mesh & DEM</span>
+                      </div>
+                      <div className="text-[9px] mt-0.5 opacity-80">{latestRecon.job_status === 'MESH_EXPORT' ? 'Generating 3D GLB' : 'Pending'}</div>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -1290,6 +1360,14 @@ export const FarmerDashboard: React.FC = () => {
                         <div className="text-xl font-bold text-[#008C45] mt-0.5">
                           {currentEstimatedVolume !== null ? (
                             <>{currentEstimatedVolume} <span className="text-xs font-normal">m³</span></>
+                          ) : latestRecon?.job_status === 'QUEUED' ? (
+                            <span className="text-xs text-cyan-600 font-sans flex items-center gap-1">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-500" /> Queued on GPU
+                            </span>
+                          ) : ['SPARSE_SFM', 'DENSE_MVS', 'MESH_EXPORT'].includes(latestRecon?.job_status || '') ? (
+                            <span className="text-xs text-emerald-600 font-sans flex items-center gap-1">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" /> Processing...
+                            </span>
                           ) : (
                             <span className="text-xs text-slate-400 font-sans">Awaiting Scan</span>
                           )}
@@ -1316,6 +1394,10 @@ export const FarmerDashboard: React.FC = () => {
                         <div className="text-xl font-bold text-[#008C45] mt-0.5">
                           {currentEstimatedMass !== null ? (
                             <>{currentEstimatedMass} <span className="text-xs font-normal">Q</span></>
+                          ) : latestRecon?.job_status === 'QUEUED' ? (
+                            <span className="text-xs text-cyan-600 font-sans">Queued in Cloud</span>
+                          ) : ['SPARSE_SFM', 'DENSE_MVS', 'MESH_EXPORT'].includes(latestRecon?.job_status || '') ? (
+                            <span className="text-xs text-emerald-600 font-sans">Quantifying...</span>
                           ) : (
                             <span className="text-xs text-slate-400 font-sans">Pending Scan</span>
                           )}
@@ -1330,6 +1412,10 @@ export const FarmerDashboard: React.FC = () => {
                         <div className="text-xl font-bold text-[#172B22] mt-0.5">
                           {latestRecon?.footprint_area_m2 ? (
                             <>{latestRecon.footprint_area_m2.toFixed(2)} <span className="text-xs font-normal">m²</span></>
+                          ) : latestRecon?.job_status === 'QUEUED' ? (
+                            <span className="text-xs text-cyan-600 font-sans">Awaiting GPU</span>
+                          ) : ['SPARSE_SFM', 'DENSE_MVS', 'MESH_EXPORT'].includes(latestRecon?.job_status || '') ? (
+                            <span className="text-xs text-emerald-600 font-sans">Meshing...</span>
                           ) : (
                             <span className="text-xs text-slate-400 font-sans">Pending Mesh</span>
                           )}
