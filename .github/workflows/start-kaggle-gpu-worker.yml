@@ -30,7 +30,7 @@ jobs:
       - name: Install Kaggle CLI
         run: |
           python -m pip install --upgrade pip
-          pip install kaggle six
+          python -m pip install kaggle six python-slugify urllib3 certifi
 
       - name: Configure Kaggle Credentials & Prepare Kernel
         env:
@@ -75,10 +75,10 @@ jobs:
           EFF_USER="${KAGGLE_USERNAME:-rudrasuhan1126}"
 
           echo "Pushing kernel to Kaggle..."
-          kaggle kernels push -p kaggle_worker
+          python -m kaggle.cli kernels push -p kaggle_worker
 
           echo "Waiting for kernel initialization..."
           sleep 5
 
           echo "Kernel Status:"
-          kaggle kernels status "$EFF_USER/agrisentinel-gpu-worker"
+          python -m kaggle.cli kernels status "$EFF_USER/agrisentinel-gpu-worker"
