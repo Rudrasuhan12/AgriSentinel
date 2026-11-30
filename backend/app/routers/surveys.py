@@ -223,6 +223,7 @@ async def upload_survey_images(
 
     for f in files:
         contents = await f.read()
+        file_size = float(len(contents))
         w, h, blur_score, is_valid, msg = _validate_image_quality(contents)
 
         raw_filename = f.filename or "image.jpg"
@@ -249,7 +250,7 @@ async def upload_survey_images(
             resolution_height=float(h),
             blur_score=blur_score,
             is_valid=is_valid,
-            file_size_bytes=float(len(contents))
+            file_size_bytes=file_size
         )
         db.add(img_record)
         saved_entities.append(img_record)
