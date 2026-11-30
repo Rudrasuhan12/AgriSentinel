@@ -30,7 +30,7 @@ from typing import Dict, List, Optional, Tuple, Any
 import cv2
 import numpy as np
 import open3d as o3d
-from scipy.interpolate import griddata
+from scipy.interpolate import griddata  # type: ignore[import-untyped]
 
 from app.services.yield_engine import YieldEngine, DensityProvenance
 
@@ -473,7 +473,7 @@ class ROIVolumeService:
                 heap_id="reconstructed-heap"
             )
             estimated_mass_quintals = round(calc.mass_quintals, 3)
-            mass_result = calc.model_dump() if hasattr(calc, 'model_dump') else calc.dict()
+            mass_result = calc.model_dump()
 
         return {
             "success": True,
