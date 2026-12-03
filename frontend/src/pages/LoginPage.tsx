@@ -187,11 +187,11 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen w-full flex flex-col justify-between bg-[#F8FAFC] text-[#0f172a] relative select-none">
+    <div className="min-h-dvh lg:h-dvh [@media(max-height:600px)]:h-auto w-full flex flex-col justify-between bg-[#F8FAFC] text-[#0f172a] relative select-none lg:overflow-hidden [@media(max-height:600px)]:overflow-y-auto">
       
       {/* 1. Institutional Utility Bar (AgriStack Inspiration) */}
-      <div className="bg-[#0f2e1e] text-white text-[11px] font-mono py-1.5 px-4 sm:px-8 border-b border-[#1b432e] z-20">
-        <div className="max-w-7xl mx-auto flex items-center justify-between flex-wrap gap-2">
+      <div className="bg-[#0f2e1e] text-white text-[11px] font-mono py-1 px-4 sm:px-8 border-b border-[#1b432e] z-20 shrink-0">
+        <div className="max-w-6xl mx-auto flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-3">
             <span className="font-semibold text-emerald-400 tracking-wider uppercase">
               DIGITAL AGRICULTURE MISSION
@@ -217,10 +217,10 @@ export const LoginPage: React.FC = () => {
       </div>
 
       {/* 2. Top Header Navigation Bar */}
-      <header className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between z-10 shrink-0">
-        <Link to="/" className="flex items-center gap-3 group">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#008C45] to-[#005c2d] flex items-center justify-center text-white shadow-md shadow-[#008C45]/20 group-hover:scale-105 transition-transform">
-            <span className="font-mono font-bold text-sm tracking-tight">AS</span>
+      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between z-10 shrink-0">
+        <Link to="/" className="flex items-center gap-2.5 group">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#008C45] to-[#005c2d] flex items-center justify-center text-white shadow-md shadow-[#008C45]/20 group-hover:scale-105 transition-transform">
+            <span className="font-mono font-bold text-xs tracking-tight">AS</span>
           </div>
           <div className="flex flex-col">
             <div className="flex items-center gap-2">
@@ -248,25 +248,25 @@ export const LoginPage: React.FC = () => {
       </header>
 
       {/* 3. Main Two-Column Container */}
-      <main className="flex-1 min-h-0 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-center z-10 py-6 lg:py-8">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 xl:gap-16 items-center">
+      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-center z-10 py-2 lg:py-3">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
           
           {/* LEFT SECTION (7 cols): Institutional DPI & UAV Showcase */}
-          <div className="lg:col-span-7 flex flex-col justify-center items-start lg:pl-2">
+          <div className="lg:col-span-7 flex flex-col justify-center items-start">
             <AuthUavShowcase />
           </div>
 
           {/* RIGHT SECTION (5 cols): Refined Institutional Sign In Card */}
           <div className="lg:col-span-5 flex justify-center lg:justify-end w-full">
             <motion.div 
-              initial={{ opacity: 0, y: 16 }}
+              initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.5, ease: "easeOut" }}
-              className="w-full max-w-[470px] bg-white border border-gray-200/90 rounded-2xl p-5 sm:p-6 shadow-xl shadow-slate-200/60 relative"
+              transition={{ duration: 0.45, ease: "easeOut" }}
+              className="w-full max-w-[445px] bg-white border border-gray-200/90 rounded-2xl p-5 shadow-xl shadow-slate-200/60 relative"
             >
               
               {/* Persona Segmented Switcher with Animated Tab Indicator */}
-              <div className="relative flex p-1 bg-slate-100 rounded-xl mb-3.5 border border-slate-200/80">
+              <div className="relative flex p-1 bg-slate-100 rounded-xl mb-2.5 border border-slate-200/80">
                 {PERSONAS.map((p) => {
                   const Icon = p.icon;
                   const isSelected = activePersona === p.id;
@@ -305,33 +305,33 @@ export const LoginPage: React.FC = () => {
               </div>
 
               {/* Title & Subtitle */}
-              <h2 className="font-display font-bold text-xl sm:text-2xl text-[#0f2e1e] tracking-tight">
+              <h2 className="font-display font-bold text-xl text-[#0f2e1e] tracking-tight leading-tight">
                 {activePersonaConfig.title}
               </h2>
-              <p className="text-xs text-[#64748b] mt-0.5 mb-3 line-clamp-2 leading-relaxed">
+              <p className="text-xs text-[#64748b] mt-0.5 mb-2.5 leading-snug">
                 {activePersonaConfig.subtitle}
               </p>
 
               {/* Error Message Alert */}
               {errorMessage && (
-                <div className="mb-3 p-2.5 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2 text-xs text-red-700 animate-in fade-in">
-                  <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                <div className="mb-2.5 p-2 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2 text-[11px] text-red-700 animate-in fade-in">
+                  <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
                   <span>{errorMessage}</span>
                 </div>
               )}
 
               {/* Google Sign In Quick Action */}
-              <div className="mb-3">
+              <div className="mb-2.5">
                 <button
                   type="button"
                   onClick={() => setIsGoogleModalOpen(true)}
                   disabled={isSubmitting || googleLoading}
-                  className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60"
+                  className="w-full py-2 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60"
                 >
                   <GoogleLogoSvg className="w-4 h-4 shrink-0" />
                   <span>{googleLoading ? "Checking Google Account..." : "Sign in with Google"}</span>
                 </button>
-                <div className="relative my-3">
+                <div className="relative my-2">
                   <div className="absolute inset-0 flex items-center">
                     <div className="w-full border-t border-slate-200/80" />
                   </div>
@@ -342,7 +342,7 @@ export const LoginPage: React.FC = () => {
               </div>
 
               {/* Login Form */}
-              <form onSubmit={handleSubmit} className="space-y-3">
+              <form onSubmit={handleSubmit} className="space-y-2.5">
                 
                 {/* Identifier Field */}
                 <div>
@@ -350,7 +350,7 @@ export const LoginPage: React.FC = () => {
                     MOBILE NUMBER OR EMAIL
                   </label>
                   <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#008C45]">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-[#008C45]">
                       <User className="w-4 h-4" />
                     </div>
                     <input
@@ -362,7 +362,7 @@ export const LoginPage: React.FC = () => {
                       }}
                       placeholder={activePersonaConfig.placeholder}
                       autoComplete="username"
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-300 bg-white text-xs sm:text-sm text-[#0f172a] placeholder:text-gray-400 focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all"
+                      className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-gray-300 bg-white text-xs sm:text-sm text-[#0f172a] placeholder:text-gray-400 focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all"
                     />
                   </div>
                 </div>
@@ -376,13 +376,13 @@ export const LoginPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => alert(`To sign in with demo credentials, click the 'Quick Fill Credentials' button below for the ${activePersonaConfig.label} role.`)}
-                      className="text-xs font-semibold text-[#008C45] hover:text-[#007038] hover:underline cursor-pointer"
+                      className="text-[11px] font-semibold text-[#008C45] hover:text-[#007038] hover:underline cursor-pointer"
                     >
                       Forgot password?
                     </button>
                   </div>
                   <div className="relative">
-                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#008C45]">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-[#008C45]">
                       <Lock className="w-4 h-4" />
                     </div>
                     <input
@@ -394,12 +394,12 @@ export const LoginPage: React.FC = () => {
                       }}
                       placeholder="••••••••••••"
                       autoComplete="current-password"
-                      className="w-full pl-10 pr-11 py-2.5 rounded-xl border border-gray-300 bg-white text-xs sm:text-sm text-[#0f172a] placeholder:text-gray-400 focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all"
+                      className="w-full pl-9 pr-10 py-2 rounded-xl border border-gray-300 bg-white text-xs sm:text-sm text-[#0f172a] placeholder:text-gray-400 focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-gray-600 transition-colors cursor-pointer"
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-600 transition-colors cursor-pointer"
                       title={showPassword ? "Hide password" : "Show password"}
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -408,13 +408,13 @@ export const LoginPage: React.FC = () => {
                 </div>
 
                 {/* Remember Device Checkbox */}
-                <div className="flex items-center pt-0.5">
+                <div className="flex items-center">
                   <input
                     id="remember_device"
                     type="checkbox"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
-                    className="w-4 h-4 rounded border-gray-300 accent-[#008C45] cursor-pointer"
+                    className="w-3.5 h-3.5 rounded border-gray-300 accent-[#008C45] cursor-pointer"
                   />
                   <label htmlFor="remember_device" className="ml-2 text-xs text-[#475569] font-medium cursor-pointer">
                     Remember this device
@@ -425,7 +425,7 @@ export const LoginPage: React.FC = () => {
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="w-full py-3 px-6 rounded-xl bg-[#008C45] hover:bg-[#007338] text-white font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm hover:shadow-md transition-all active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+                  className="w-full py-2.5 px-5 rounded-xl bg-[#008C45] hover:bg-[#007338] text-white font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm hover:shadow-md transition-all active:scale-[0.99] disabled:opacity-60 cursor-pointer"
                 >
                   {isSubmitting ? (
                     <>
@@ -442,20 +442,20 @@ export const LoginPage: React.FC = () => {
               </form>
 
               {/* Demo Credentials & Quick Fill Section */}
-              <div className="mt-3.5 pt-3 border-t border-slate-100 flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200">
+              <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
                       DEMO MODE
                     </span>
-                    <span className="text-[11px] text-slate-500 font-medium">
-                      {activePersonaConfig.label}:
+                    <span className="text-[10px] font-mono text-slate-400 truncate">
+                      {activePersonaConfig.demoIdentifier}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={handleQuickFill}
-                    className="text-[11px] font-semibold text-[#008C45] hover:text-[#006e36] flex items-center gap-1 cursor-pointer bg-emerald-50 hover:bg-emerald-100/90 border border-emerald-200/80 px-2.5 py-1 rounded-md transition-all active:scale-[0.98]"
+                    className="text-[11px] font-semibold text-[#008C45] hover:text-[#006e36] flex items-center gap-1 cursor-pointer bg-emerald-50 hover:bg-emerald-100/90 border border-emerald-200/80 px-2.5 py-1 rounded-md transition-all active:scale-[0.98] shrink-0"
                     title="Autofill credentials for evaluation"
                   >
                     <Sparkles className="w-3 h-3 text-[#008C45]" />
@@ -464,23 +464,17 @@ export const LoginPage: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Demo Account Indicator */}
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 bg-slate-50 px-2.5 py-1 rounded border border-slate-100">
-                  <span className="truncate max-w-[280px]">User: {activePersonaConfig.demoIdentifier}</span>
-                  <span className="text-emerald-600 font-medium">Verified Auth</span>
-                </div>
-
                 {/* Quick Fill Confirmation Banner */}
                 {quickFillSuccess && (
-                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[#008C45] text-[11px] font-medium animate-in fade-in duration-200">
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#008C45] text-[11px] font-medium animate-in fade-in duration-200">
                     <CheckCircle2 className="w-3.5 h-3.5 text-[#008C45] shrink-0" />
-                    <span>Demo credentials filled successfully. Click Sign In to enter.</span>
+                    <span>Demo credentials filled! Click Sign In to enter.</span>
                   </div>
                 )}
               </div>
 
               {/* Create Account Link */}
-              <div className="mt-3 pt-2 text-center text-xs text-[#64748b]">
+              <div className="mt-2.5 pt-2 border-t border-slate-100/70 text-center text-xs text-[#64748b]">
                 Don't have an account?{' '}
                 <Link to="/signup" className="text-[#008C45] hover:text-[#006e36] font-bold hover:underline cursor-pointer">
                   Create an account
@@ -494,7 +488,7 @@ export const LoginPage: React.FC = () => {
       </main>
 
       {/* 4. Institutional Footer */}
-      <footer className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between text-[11px] text-slate-500 z-10 shrink-0 border-t border-gray-200/70 flex-wrap gap-2">
+      <footer className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between text-[11px] text-slate-500 z-10 shrink-0 border-t border-gray-200/70 flex-wrap gap-2">
         <div>© 2026 AgriSentinel Platform • Digital Public Infrastructure for Agriculture</div>
         <div className="flex items-center gap-4">
           <Link to="/privacy" className="hover:text-slate-800 transition-colors">Privacy Policy</Link>

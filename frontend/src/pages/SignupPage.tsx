@@ -281,11 +281,11 @@ export const SignupPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen w-full flex flex-col justify-between bg-[#F8FAFC] text-[#0f172a] relative select-none">
+    <div className="min-h-dvh lg:h-dvh [@media(max-height:600px)]:h-auto w-full flex flex-col justify-between bg-[#F8FAFC] text-[#0f172a] relative select-none lg:overflow-hidden [@media(max-height:600px)]:overflow-y-auto">
       
       {/* 1. Institutional Utility Bar (AgriStack Inspiration) */}
-      <div className="bg-[#0f2e1e] text-white text-[11px] font-mono py-1.5 px-4 sm:px-8 border-b border-[#1b432e] z-20">
-        <div className="max-w-7xl mx-auto flex items-center justify-between flex-wrap gap-2">
+      <div className="bg-[#0f2e1e] text-white text-[11px] font-mono py-1 px-4 sm:px-8 border-b border-[#1b432e] z-20 shrink-0">
+        <div className="max-w-6xl mx-auto flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-3">
             <span className="font-semibold text-emerald-400 tracking-wider uppercase">
               DIGITAL AGRICULTURE MISSION
@@ -311,10 +311,10 @@ export const SignupPage: React.FC = () => {
       </div>
 
       {/* 2. Top Header Navigation Bar */}
-      <header className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between z-10 shrink-0">
-        <Link to="/" className="flex items-center gap-3 group focus:outline-none">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#008C45] to-[#005c2d] flex items-center justify-center text-white shadow-md shadow-[#008C45]/20 group-hover:scale-105 transition-transform">
-            <span className="font-mono font-bold text-sm tracking-tight">AS</span>
+      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between z-10 shrink-0">
+        <Link to="/" className="flex items-center gap-2.5 group focus:outline-none">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#008C45] to-[#005c2d] flex items-center justify-center text-white shadow-md shadow-[#008C45]/20 group-hover:scale-105 transition-transform">
+            <span className="font-mono font-bold text-xs tracking-tight">AS</span>
           </div>
           <div className="flex flex-col">
             <div className="flex items-center gap-2">
@@ -342,17 +342,17 @@ export const SignupPage: React.FC = () => {
       </header>
 
       {/* 3. Main Two-Column Layout */}
-      <main className="flex-1 min-h-0 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-center z-10 py-6 lg:py-8">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 xl:gap-16 items-center">
+      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-center z-10 py-2 lg:py-3">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
           
           {/* LEFT SECTION (7 cols): Institutional DPI & UAV Showcase */}
-          <div className="lg:col-span-7 flex flex-col justify-center items-start lg:pl-2">
+          <div className="lg:col-span-7 flex flex-col justify-center items-start">
             <AuthUavShowcase />
           </div>
 
           {/* RIGHT SECTION (5 cols): Clean White Registration Card */}
           <div className="lg:col-span-5 flex justify-center lg:justify-end w-full">
-            <div className="w-full max-w-[470px] bg-white border border-gray-200/90 rounded-2xl p-5 sm:p-6 shadow-xl shadow-slate-200/60 relative flex flex-col justify-center">
+            <div className="w-full max-w-[460px] bg-white border border-gray-200/90 rounded-2xl p-4 sm:p-5 shadow-xl shadow-slate-200/60 relative flex flex-col lg:max-h-[calc(100dvh-132px)] overflow-y-auto">
               
               {/* Error Banner */}
               {errorMessage && (
@@ -387,17 +387,17 @@ export const SignupPage: React.FC = () => {
 
               {/* Direct Sign Up with Google Button (when not yet authenticated via Google) */}
               {!googleProfile && selectedRole === null && (
-                <div className="mb-4">
+                <div className="mb-3">
                   <button
                     type="button"
                     onClick={() => setIsGoogleModalOpen(true)}
                     disabled={isSubmitting || googleLoading}
-                    className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60"
+                    className="w-full py-2 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow-xs hover:shadow-sm transition-all active:scale-[0.99] cursor-pointer disabled:opacity-60"
                   >
                     <GoogleLogoSvg className="w-4 h-4 shrink-0" />
                     <span>{googleLoading ? "Connecting to Google..." : "Sign up with Google"}</span>
                   </button>
-                  <div className="relative my-3.5">
+                  <div className="relative my-2.5">
                     <div className="absolute inset-0 flex items-center">
                       <div className="w-full border-t border-slate-200/80" />
                     </div>
@@ -411,40 +411,42 @@ export const SignupPage: React.FC = () => {
               {/* STEP 0: ROLE SELECTION */}
               {selectedRole === null && (
                 <div>
-                  <div className="mb-4">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#E6F4EA] border border-[#B7E1CD] text-[#008C45] text-[10px] font-mono font-bold uppercase tracking-wider mb-2">
+                  <div className="mb-3">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#E6F4EA] border border-[#B7E1CD] text-[#008C45] text-[10px] font-mono font-bold uppercase tracking-wider mb-1.5">
                       <Sparkles className="w-3 h-3 text-[#008C45]" />
                       <span>ONBOARDING WORKFLOW</span>
                     </div>
-                    <h1 className="font-display font-bold text-xl sm:text-2xl text-[#0f2e1e] tracking-tight">
+                    <h1 className="font-display font-bold text-xl text-[#0f2e1e] tracking-tight leading-tight">
                       How will you use AgriSentinel?
                     </h1>
-                    <p className="text-xs text-[#64748b] mt-1 leading-relaxed">
-                      Select your registration path to access tailored agricultural landholder tools or official departmental workflows.
+                    <p className="text-xs text-[#64748b] mt-0.5 leading-snug">
+                      Select your registration path to access tailored landholder tools or departmental workflows.
                     </p>
                   </div>
 
-                  <div className="space-y-3">
+                  <div className="space-y-2.5">
                     {/* Option A: Farmer Card */}
                     <div 
                       onClick={() => setSelectedRole('FARMER')}
-                      className="p-4 rounded-xl border-2 border-emerald-500/30 hover:border-[#008C45] bg-emerald-50/20 hover:bg-emerald-50/40 cursor-pointer transition-all duration-200 group shadow-xs hover:shadow-md"
+                      className="p-3.5 rounded-xl border-2 border-emerald-500/30 hover:border-[#008C45] bg-emerald-50/20 hover:bg-emerald-50/40 cursor-pointer transition-all duration-200 group shadow-xs hover:shadow-md"
                     >
-                      <div className="flex items-center justify-between mb-1.5">
-                        <div className="w-9 h-9 rounded-lg bg-[#E6F4EA] border border-[#B7E1CD] flex items-center justify-center text-[#008C45] group-hover:scale-105 transition-transform">
-                          <Tractor className="w-4 h-4" />
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center gap-2">
+                          <div className="w-8 h-8 rounded-lg bg-[#E6F4EA] border border-[#B7E1CD] flex items-center justify-center text-[#008C45] group-hover:scale-105 transition-transform">
+                            <Tractor className="w-4 h-4" />
+                          </div>
+                          <h3 className="font-display font-bold text-sm sm:text-base text-[#0f2e1e] group-hover:text-[#008C45] transition-colors">
+                            Farmer / Landholder
+                          </h3>
                         </div>
-                        <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-[#E6F4EA] border border-[#B7E1CD] text-[#008C45] font-bold">
-                          INSTANT REGISTRATION
+                        <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-[#E6F4EA] border border-[#B7E1CD] text-[#008C45] font-bold shrink-0">
+                          INSTANT
                         </span>
                       </div>
-                      <h3 className="font-display font-bold text-base text-[#0f2e1e] group-hover:text-[#008C45] transition-colors">
-                        Farmer / Agricultural Landholder
-                      </h3>
-                      <p className="text-xs text-[#64748b] mt-0.5 leading-snug">
-                        Register your cadastral fields, view autonomous UAV surveys, and manage harvest yield certificates.
+                      <p className="text-xs text-[#64748b] leading-snug">
+                        Register cadastral fields, request UAV surveys, and download harvest yield certificates.
                       </p>
-                      <div className="mt-2.5 pt-2 border-t border-emerald-100 flex items-center justify-between text-xs font-mono text-[#008C45] font-bold">
+                      <div className="mt-2 pt-1.5 border-t border-emerald-100 flex items-center justify-between text-xs font-mono text-[#008C45] font-bold">
                         <span>Register as Farmer</span>
                         <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
                       </div>
@@ -453,30 +455,32 @@ export const SignupPage: React.FC = () => {
                     {/* Option B: Government Official Card */}
                     <div 
                       onClick={() => setSelectedRole('GOVERNMENT_OFFICIAL')}
-                      className="p-4 rounded-xl border-2 border-sky-500/30 hover:border-[#0284c7] bg-sky-50/20 hover:bg-sky-50/40 cursor-pointer transition-all duration-200 group shadow-xs hover:shadow-md"
+                      className="p-3.5 rounded-xl border-2 border-sky-500/30 hover:border-[#0284c7] bg-sky-50/20 hover:bg-sky-50/40 cursor-pointer transition-all duration-200 group shadow-xs hover:shadow-md"
                     >
-                      <div className="flex items-center justify-between mb-1.5">
-                        <div className="w-9 h-9 rounded-lg bg-sky-50 border border-sky-200 flex items-center justify-center text-[#0284c7] group-hover:scale-105 transition-transform">
-                          <Landmark className="w-4 h-4" />
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center gap-2">
+                          <div className="w-8 h-8 rounded-lg bg-sky-50 border border-sky-200 flex items-center justify-center text-[#0284c7] group-hover:scale-105 transition-transform">
+                            <Landmark className="w-4 h-4" />
+                          </div>
+                          <h3 className="font-display font-bold text-sm sm:text-base text-[#0f2e1e] group-hover:text-[#0284c7] transition-colors">
+                            Government Official
+                          </h3>
                         </div>
-                        <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 font-bold">
-                          REQUIRES APPROVAL
+                        <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 font-bold shrink-0">
+                          APPROVAL
                         </span>
                       </div>
-                      <h3 className="font-display font-bold text-base text-[#0f2e1e] group-hover:text-[#0284c7] transition-colors">
-                        Government Department Official
-                      </h3>
-                      <p className="text-xs text-[#64748b] mt-0.5 leading-snug">
-                        Department of Agriculture & Revenue access to district cadastral records, UAV scans, and audit reports.
+                      <p className="text-xs text-[#64748b] leading-snug">
+                        Department of Agriculture & Revenue access to district records, UAV scans, and audits.
                       </p>
-                      <div className="mt-2.5 pt-2 border-t border-sky-100 flex items-center justify-between text-xs font-mono text-[#0284c7] font-bold">
+                      <div className="mt-2 pt-1.5 border-t border-sky-100 flex items-center justify-between text-xs font-mono text-[#0284c7] font-bold">
                         <span>Request Official Access</span>
                         <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
                       </div>
                     </div>
                   </div>
 
-                  <div className="mt-4 text-center text-xs text-[#64748b]">
+                  <div className="mt-3 pt-2 border-t border-slate-100/70 text-center text-xs text-[#64748b]">
                     Already have an account?{' '}
                     <Link to="/login" className="text-[#008C45] hover:text-[#007038] font-bold hover:underline">
                       Sign in here
@@ -1168,7 +1172,7 @@ export const SignupPage: React.FC = () => {
       </main>
 
       {/* 4. Institutional Footer */}
-      <footer className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between text-[11px] text-slate-500 z-10 shrink-0 border-t border-gray-200/70 flex-wrap gap-2">
+      <footer className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between text-[11px] text-slate-500 z-10 shrink-0 border-t border-gray-200/70 flex-wrap gap-2">
         <div>© 2026 AgriSentinel Platform • Digital Public Infrastructure for Agriculture</div>
         <div className="flex items-center gap-4">
           <Link to="/privacy" className="hover:text-slate-800 transition-colors">Privacy Policy</Link>
