@@ -74,6 +74,26 @@ def _publish_artifact(local_path: Optional[str], remote_subpath: str) -> Optiona
         return f"/uploads/{clean}"
 
 
+def _update_stage_status_sync(reconstruction_id: uuid.UUID, stage: ReconstructionJobStatus) -> None:
+    """Thread-safe best-effort stage status update without blocking pipeline execution."""
+    async def _push():
+        try:
+            async with AsyncSessionLocal() as s:
+                res = await s.execute(select(HeapReconstruction).where(HeapReconstruction.id == reconstruction_id))
+                rec = res.scalar_one_or_none()
+                if rec and rec.job_status != stage:
+                    rec.job_status = stage
+                    await s.commit()
+        except Exception as exc:
+            logger.debug("Non-fatal stage update error (%s): %s", stage.value, exc)
+
+    try:
+        import asyncio as _aio
+        _aio.run(_push())
+    except Exception:
+        pass
+
+
 def _run_sync_pipeline(
     reconstruction_id_str: str,
     image_paths: List[str],
@@ -87,7 +107,8 @@ def _run_sync_pipeline(
     scale_check_marker_id_b: Optional[int] = None,
     scale_check_distance_m: Optional[float] = None,
     scale_marker_size_m: Optional[float] = None,
-    scale_dictionary_name: str = "DICT_APRILTAG_36h11"
+    scale_dictionary_name: str = "DICT_APRILTAG_36h11",
+    stage_callback: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Synchronous worker executing the full Stage 2 + Stage 3 + Stage 4 + Stage 5a photogrammetry chain.
@@ -124,6 +145,8 @@ def _run_sync_pipeline(
             sparse_model_dir = os.path.join(output_dir, "sparse")
 
     # 2. Stage 3a: Genuine CUDA Dense MVS (COLMAP CLI)
+    if stage_callback:
+        stage_callback(ReconstructionJobStatus.DENSE_MVS)
     t_dense_start = time.time()
     input_images_dir = os.path.join(output_dir, "input_images")
     dense_workspace_dir = os.path.join(output_dir, "dense")
@@ -149,6 +172,8 @@ def _run_sync_pipeline(
         }
 
     # 3. Stage 3b: Open3D Point Cloud Processing & Surface Mesh (.glb)
+    if stage_callback:
+        stage_callback(ReconstructionJobStatus.MESH_EXPORT)
     t_mesh_start = time.time()
     dense_ply_path = dense_result.dense_ply_path
     if not dense_ply_path or not os.path.exists(dense_ply_path):
@@ -168,8 +193,8 @@ def _run_sync_pipeline(
         output_glb_path=output_glb_path,
         sor_nb_neighbors=20,
         sor_std_ratio=2.0,
-        poisson_depth=8,
-        density_trim_quantile=0.05
+        poisson_depth=9,
+        density_trim_quantile=0.14
     )
     t_mesh = time.time() - t_mesh_start
 
@@ -379,7 +404,8 @@ async def run_reconstruction_job_async(
             scale_check_marker_id_b=scale_check_marker_id_b,
             scale_check_distance_m=scale_check_distance_m,
             scale_marker_size_m=scale_marker_size_m,
-            scale_dictionary_name=scale_dictionary_name
+            scale_dictionary_name=scale_dictionary_name,
+            stage_callback=lambda st: _update_stage_status_sync(reconstruction_id, st),
         )
     except Exception as exc:
         logger.exception("Unexpected exception in reconstruction runner thread: %s", exc)
@@ -463,6 +489,13 @@ async def run_reconstruction_job_async(
         if topdown_info and os.path.exists(topdown_info.get("preview_path", "")):
             record.topdown_preview_path = topdown_info["preview_path"]
             record.topdown_preview_url = _publish_artifact(topdown_info["preview_path"], f"reconstructions/{recon_id_str}/topdown_preview.png") or topdown_info.get("preview_url")
+            aligned_path = topdown_info.get("aligned_ply_path")
+            if aligned_path and os.path.exists(aligned_path):
+                _publish_artifact(aligned_path, f"reconstructions/{recon_id_str}/dense_points_aligned.ply")
+
+        report_json_path = os.path.join(output_dir, "quality_report.json")
+        if os.path.exists(report_json_path):
+            _publish_artifact(report_json_path, f"reconstructions/{recon_id_str}/quality_report.json")
 
         record.error_message = None
         await finalize_reconstruction_and_generate_report(session, record)
@@ -604,8 +637,28 @@ async def calibrate_reconstruction_scale_async(
                 qr["artifact_paths"]["dense_points_aligned_ply"] = topdown_info.get("aligned_ply_path")
             with open(report_file, "w", encoding="utf-8") as rf:
                 json.dump(qr, rf, indent=2)
+            _publish_artifact(report_file, f"reconstructions/{recon_id_str}/quality_report.json")
         except Exception as exc:
             logger.warning("Failed to update quality_report.json: %s", exc)
+
+    if topdown_info and topdown_info.get("aligned_ply_path") and os.path.exists(topdown_info["aligned_ply_path"]):
+        _publish_artifact(topdown_info["aligned_ply_path"], f"reconstructions/{recon_id_str}/dense_points_aligned.ply")
+
+    published_scaled_ply = (
+        _publish_artifact(scale_res.scaled_dense_ply_path, f"reconstructions/{recon_id_str}/dense_points_scaled.ply")
+        if scale_res.success and scale_res.scaled_dense_ply_path
+        else None
+    )
+    published_scaled_glb = (
+        _publish_artifact(scale_res.scaled_mesh_glb_path, f"reconstructions/{recon_id_str}/heap_mesh_scaled.glb")
+        if scale_res.success and scale_res.scaled_mesh_glb_path
+        else None
+    )
+    published_preview = (
+        _publish_artifact(topdown_info["preview_path"], f"reconstructions/{recon_id_str}/topdown_preview.png")
+        if topdown_info and topdown_info.get("preview_path") and os.path.exists(topdown_info["preview_path"])
+        else None
+    )
 
     return {
         "success": scale_res.success,
@@ -613,9 +666,9 @@ async def calibrate_reconstruction_scale_async(
         "scale_factor": scale_res.scale_factor,
         "scale_marker_distance_m": scale_res.target_distance_m,
         "scale_validation_residual_percent": scale_res.validation_residual_percent,
-        "dense_points_scaled_ply_url": f"/uploads/reconstructions/{recon_id_str}/dense_points_scaled.ply" if scale_res.success else None,
-        "mesh_scaled_glb_url": f"/uploads/reconstructions/{recon_id_str}/heap_mesh_scaled.glb" if scale_res.success else None,
-        "topdown_preview_url": topdown_info.get("preview_url") if topdown_info else None,
+        "dense_points_scaled_ply_url": published_scaled_ply,
+        "mesh_scaled_glb_url": published_scaled_glb,
+        "topdown_preview_url": published_preview or (topdown_info.get("preview_url") if topdown_info else None),
         "error_message": scale_res.error_message
     }
 
@@ -649,23 +702,53 @@ async def compute_reconstruction_volume_async(
                 "error_message": f"Cannot compute volume: invalid scale status '{record.scale_status}'."
             }
 
-    # 2. Locate aligned or scaled dense points (auto-fetch from storage if running on cloud container)
+        candidate_urls: tuple[Optional[str], ...] = (
+            record.topdown_preview_url,
+            record.mesh_glb_url,
+            record.mesh_scaled_glb_url,
+        )
+
+    # 2. Locate aligned or scaled dense points (auto-fetch from storage or public record URL if running on cloud container)
     aligned_ply = os.path.join(output_dir, "dense_points_aligned.ply")
     scaled_ply = os.path.join(output_dir, "dense_points_scaled.ply")
 
-    if not os.path.exists(aligned_ply):
+    def _try_fetch_artifact(remote_key: str, dest_path: str) -> None:
+        if os.path.exists(dest_path):
+            return
         try:
             from app.services.storage_service import storage_service
-            storage_service.download_file(f"reconstructions/{recon_id_str}/dense_points_aligned.ply", aligned_ply)
+            storage_service.download_file(remote_key, dest_path)
+            return
         except Exception as dl_exc:
-            logger.warning("Could not download dense_points_aligned.ply from storage: %s", dl_exc)
+            logger.warning("Storage download failed for %s: %s", remote_key, dl_exc)
+
+        # HTTP fallback using public cloud URL persisted on HeapReconstruction record
+        for candidate_url in candidate_urls:
+            if candidate_url and candidate_url.startswith(("http://", "https://")) and "/reconstructions/" in candidate_url:
+                base_prefix = candidate_url.split("/reconstructions/")[0]
+                remote_url = f"{base_prefix}/{remote_key.lstrip('/')}"
+                try:
+                    import urllib.request
+                    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+                    urllib.request.urlretrieve(remote_url, dest_path)
+                    logger.info("Downloaded %s via public reconstruction URL.", remote_url)
+                    return
+                except Exception as http_exc:
+                    logger.warning("Public URL fallback failed for %s: %s", remote_url, http_exc)
+
+    _try_fetch_artifact(f"reconstructions/{recon_id_str}/dense_points_aligned.ply", aligned_ply)
 
     if not os.path.exists(aligned_ply) and not os.path.exists(scaled_ply):
-        try:
-            from app.services.storage_service import storage_service
-            storage_service.download_file(f"reconstructions/{recon_id_str}/dense_points_scaled.ply", scaled_ply)
-        except Exception:
-            pass
+        _try_fetch_artifact(f"reconstructions/{recon_id_str}/dense_points_scaled.ply", scaled_ply)
+
+    if not os.path.exists(aligned_ply) and not os.path.exists(scaled_ply):
+        raw_dense_ply = os.path.join(output_dir, "dense", "dense_points.ply")
+        _try_fetch_artifact(f"reconstructions/{recon_id_str}/dense/dense_points.ply", raw_dense_ply)
+        if os.path.exists(raw_dense_ply):
+            pcd_raw = o3d.io.read_point_cloud(Path(raw_dense_ply))
+            aligned_pcd, _, _, _ = ROIVolumeService.align_ground_plane(pcd_raw)
+            os.makedirs(os.path.dirname(aligned_ply), exist_ok=True)
+            o3d.io.write_point_cloud(Path(aligned_ply), aligned_pcd)
 
     if not os.path.exists(aligned_ply) and os.path.exists(scaled_ply):
         # Align ground plane on the fly
@@ -678,12 +761,7 @@ async def compute_reconstruction_volume_async(
 
     # Read preview bounds from quality report if available
     report_file = os.path.join(output_dir, "quality_report.json")
-    if not os.path.exists(report_file):
-        try:
-            from app.services.storage_service import storage_service
-            storage_service.download_file(f"reconstructions/{recon_id_str}/quality_report.json", report_file)
-        except Exception as dl_rep:
-            logger.warning("Could not download quality_report.json from storage: %s", dl_rep)
+    _try_fetch_artifact(f"reconstructions/{recon_id_str}/quality_report.json", report_file)
     preview_bounds = None
     if os.path.exists(report_file):
         try:

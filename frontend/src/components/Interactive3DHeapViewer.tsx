@@ -53,9 +53,21 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
 
   // UI Interactive States
   const [viewMode, setViewMode] = useState<'elevation' | 'harvest' | 'points' | 'wireframe'>('elevation');
+  const viewModeRef = useRef<'elevation' | 'harvest' | 'points' | 'wireframe'>('elevation');
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
+  const autoRotateRef = useRef<boolean>(true);
+  const loadedEntriesRef = useRef<{ mesh: THREE.Mesh; points: THREE.Points }[]>([]);
+  const revealScaleRef = useRef<number>(1);
   const [isLoadingMesh, setIsLoadingMesh] = useState<boolean>(false);
   const [meshLoadError, setMeshLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    autoRotateRef.current = autoRotate;
+  }, [autoRotate]);
+
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
 
   // Manual ROI Selection Overlay State
   const [isDrawingROI, setIsDrawingROI] = useState<boolean>(false);
@@ -163,10 +175,16 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
     const clock = new THREE.Clock();
     const animate = () => {
       reqIdRef.current = requestAnimationFrame(animate);
-      const delta = clock.getDelta();
+      const delta = Math.min(clock.getDelta(), 0.05);
 
-      if (autoRotate && !isDraggingRef.current) {
-        sphericalRef.current.theta += delta * 0.22;
+      if (revealScaleRef.current < 1 && modelGroupRef.current) {
+        revealScaleRef.current = Math.min(1, revealScaleRef.current + delta * 1.9);
+        const eased = 1 - Math.pow(1 - revealScaleRef.current, 3);
+        modelGroupRef.current.scale.set(1, Math.max(0.05, eased), 1);
+      }
+
+      if (autoRotateRef.current && !isDraggingRef.current) {
+        sphericalRef.current.theta += delta * 0.28;
         updateCameraPosition();
       }
 
@@ -237,12 +255,47 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
     };
   }, [updateCameraPosition]);
 
-  // 2. Load Real Reconstructed GLB Model
+  const applyViewModeToEntries = useCallback((mode: 'elevation' | 'harvest' | 'points' | 'wireframe') => {
+    for (const { mesh, points } of loadedEntriesRef.current) {
+      if (mode === 'points') {
+        mesh.visible = false;
+        points.visible = true;
+      } else {
+        mesh.visible = true;
+        points.visible = false;
+        if (mode === 'wireframe') {
+          mesh.material = new THREE.MeshBasicMaterial({
+            color: 0xfacc15,
+            wireframe: true,
+          });
+        } else if (mode === 'harvest') {
+          mesh.material = new THREE.MeshStandardMaterial({
+            color: 0xd97706,
+            roughness: 0.45,
+            metalness: 0.05,
+            side: THREE.DoubleSide,
+            flatShading: true,
+          });
+        } else {
+          mesh.material = new THREE.MeshStandardMaterial({
+            vertexColors: true,
+            roughness: 0.4,
+            metalness: 0.05,
+            side: THREE.DoubleSide,
+            flatShading: true,
+          });
+        }
+      }
+    }
+  }, []);
+
+  // 2. Load Real Reconstructed GLB Model once per meshGlbUrl
   useEffect(() => {
     if (!modelGroupRef.current) return;
     const group = modelGroupRef.current;
 
     // Clear previous objects
+    loadedEntriesRef.current = [];
     while (group.children.length > 0) {
       const obj = group.children[0];
       group.remove(obj);
@@ -254,6 +307,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
       return;
     }
 
+    let cancelled = false;
     setIsLoadingMesh(true);
     setMeshLoadError(null);
 
@@ -261,115 +315,118 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
     loader.load(
       resolvedMeshUrl,
       (gltf) => {
+        if (cancelled) return;
         setIsLoadingMesh(false);
         const loadedModel = gltf.scene;
 
-        // Auto-normalize and center the model
+        // Normalize model so it rests centered on Y=0 inside the green RANSAC datum ring
         const rawBox = new THREE.Box3().setFromObject(loadedModel);
         const rawSize = rawBox.getSize(new THREE.Vector3());
         const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z);
 
         if (maxDim > 0) {
-          const targetSpan = 5.0;
+          const targetSpan = 4.4;
           const scaleFactor = targetSpan / maxDim;
           loadedModel.scale.set(scaleFactor, scaleFactor, scaleFactor);
+          loadedModel.updateMatrixWorld(true);
 
           const scaledBox = new THREE.Box3().setFromObject(loadedModel);
           const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
           loadedModel.position.x = -scaledCenter.x;
-          loadedModel.position.y = -scaledBox.min.y;
+          loadedModel.position.y = -scaledBox.min.y + 0.02;
           loadedModel.position.z = -scaledCenter.z;
+          loadedModel.updateMatrixWorld(true);
 
-          sphericalRef.current.radius = 7.5;
+          sphericalRef.current.radius = 7.2;
           sphericalRef.current.phi = Math.PI / 3.0;
           updateCameraPosition();
         }
 
-        // Traverse meshes to configure materials & view modes
+        const meshesToProcess: THREE.Mesh[] = [];
         loadedModel.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
-            const mesh = child as THREE.Mesh;
-            mesh.castShadow = false;
-            mesh.receiveShadow = false;
-
-            // Compute vertex elevation coloring
-            const pos = mesh.geometry.attributes.position;
-            if (pos && pos.count > 0) {
-              let minY = Infinity;
-              let maxY = -Infinity;
-              for (let i = 0; i < pos.count; i++) {
-                const y = pos.getY(i);
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
-              }
-              const heightRange = Math.max(0.0001, maxY - minY);
-              const colors = new Float32Array(pos.count * 3);
-              const colorBase = new THREE.Color(0x16a34a); // Lush field green
-              const colorMid = new THREE.Color(0xeab308);  // Harvest gold
-              const colorPeak = new THREE.Color(0xf97316); // Sunlit apex orange
-              const tempCol = new THREE.Color();
-
-              for (let i = 0; i < pos.count; i++) {
-                const t = Math.max(0, Math.min(1, (pos.getY(i) - minY) / heightRange));
-                if (t < 0.5) {
-                  tempCol.lerpColors(colorBase, colorMid, t / 0.5);
-                } else {
-                  tempCol.lerpColors(colorMid, colorPeak, (t - 0.5) / 0.5);
-                }
-                colors[i * 3] = tempCol.r;
-                colors[i * 3 + 1] = tempCol.g;
-                colors[i * 3 + 2] = tempCol.b;
-              }
-              mesh.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-              mesh.geometry.computeVertexNormals();
-            }
-
-            if (viewMode === 'wireframe') {
-              mesh.material = new THREE.MeshBasicMaterial({
-                color: 0xfacc15,
-                wireframe: true
-              });
-            } else if (viewMode === 'points') {
-              const ptsMat = new THREE.PointsMaterial({
-                vertexColors: true,
-                size: 0.05,
-                sizeAttenuation: true
-              });
-              const pts = new THREE.Points(mesh.geometry, ptsMat);
-              pts.position.copy(mesh.position);
-              group.add(pts);
-              mesh.visible = false;
-            } else if (viewMode === 'harvest') {
-              mesh.material = new THREE.MeshStandardMaterial({
-                color: 0xd97706,
-                roughness: 0.45,
-                metalness: 0.05,
-                side: THREE.DoubleSide,
-                flatShading: true
-              });
-            } else {
-              // Elevation / Hypsometric false-color
-              mesh.material = new THREE.MeshStandardMaterial({
-                vertexColors: true,
-                roughness: 0.4,
-                metalness: 0.05,
-                side: THREE.DoubleSide,
-                flatShading: true
-              });
-            }
+            meshesToProcess.push(child as THREE.Mesh);
           }
         });
 
+        const nextEntries: { mesh: THREE.Mesh; points: THREE.Points }[] = [];
+        for (const mesh of meshesToProcess) {
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
+
+          // Compute robust elevation vertex coloring (5th–95th percentile clamping avoids outlier flatness)
+          const pos = mesh.geometry.attributes.position;
+          if (pos && pos.count > 0) {
+            const ys: number[] = new Array(pos.count);
+            for (let i = 0; i < pos.count; i++) {
+              ys[i] = pos.getY(i);
+            }
+            const sortedYs = [...ys].sort((a, b) => a - b);
+            const minY = sortedYs[Math.floor(sortedYs.length * 0.05)] ?? sortedYs[0];
+            const maxY = sortedYs[Math.floor(sortedYs.length * 0.95)] ?? sortedYs[sortedYs.length - 1];
+            const heightRange = Math.max(0.0001, maxY - minY);
+
+            const colors = new Float32Array(pos.count * 3);
+            const colorBase = new THREE.Color(0x16a34a); // Ground emerald
+            const colorMid = new THREE.Color(0xfacc15);  // Crop gold
+            const colorPeak = new THREE.Color(0xf97316); // Apex orange
+            const tempCol = new THREE.Color();
+
+            for (let i = 0; i < pos.count; i++) {
+              const t = Math.max(0, Math.min(1, (ys[i] - minY) / heightRange));
+              if (t < 0.5) {
+                tempCol.lerpColors(colorBase, colorMid, t / 0.5);
+              } else {
+                tempCol.lerpColors(colorMid, colorPeak, (t - 0.5) / 0.5);
+              }
+              colors[i * 3] = tempCol.r;
+              colors[i * 3 + 1] = tempCol.g;
+              colors[i * 3 + 2] = tempCol.b;
+            }
+            mesh.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            mesh.geometry.computeVertexNormals();
+          }
+
+          // Create Points sibling inside the exact same parent transform as mesh so it stays centered inside the ring
+          const ptsMat = new THREE.PointsMaterial({
+            vertexColors: true,
+            size: 0.055,
+            sizeAttenuation: true,
+          });
+          const pts = new THREE.Points(mesh.geometry, ptsMat);
+          pts.position.copy(mesh.position);
+          pts.rotation.copy(mesh.rotation);
+          pts.scale.copy(mesh.scale);
+          pts.visible = false;
+          (mesh.parent || loadedModel).add(pts);
+
+          nextEntries.push({ mesh, points: pts });
+        }
+
+        loadedEntriesRef.current = nextEntries;
+        revealScaleRef.current = 0.05;
+        group.scale.set(1, 0.05, 1);
         group.add(loadedModel);
+        applyViewModeToEntries(viewModeRef.current);
       },
       undefined,
       (err) => {
+        if (cancelled) return;
         console.warn('GLTFLoader error for URL:', resolvedMeshUrl, err);
         setIsLoadingMesh(false);
         setMeshLoadError('Reconstructed mesh file could not be rendered.');
       }
     );
-  }, [meshGlbUrl, viewMode, updateCameraPosition]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [meshGlbUrl, updateCameraPosition]);
+
+  // 2b. Instantly switch material / points visibility without re-fetching GLB
+  useEffect(() => {
+    applyViewModeToEntries(viewMode);
+  }, [viewMode, applyViewModeToEntries]);
 
   // 3. Load High-Resolution Aerial Orthomosaic Image for ROI Boundary Tool
   useEffect(() => {

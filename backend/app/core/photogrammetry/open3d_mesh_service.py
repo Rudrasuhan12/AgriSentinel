@@ -61,8 +61,8 @@ class Open3DMeshService:
         output_glb_path: str,
         sor_nb_neighbors: int = 20,
         sor_std_ratio: float = 2.0,
-        poisson_depth: int = 8,
-        density_trim_quantile: float = 0.05
+        poisson_depth: int = 9,
+        density_trim_quantile: float = 0.14
     ) -> MeshGenerationResult:
         """
         Loads the dense point cloud, applies SOR filtering, reconstructs a surface mesh,
@@ -142,6 +142,23 @@ class Open3DMeshService:
             else:
                 logger.info("Preserving %d view-consistent normals from COLMAP stereo fusion.", len(filtered_pcd.normals))
 
+            # 2b. Align ground plane (+Z up) and convert right-handedly to glTF Y-up: (x, y, z) -> (x, z, -y)
+            if filtered_count >= 100:
+                try:
+                    from app.core.photogrammetry.roi_volume_service import ROIVolumeService
+                    aligned_pcd, _, _, _ = ROIVolumeService.align_ground_plane(filtered_pcd)
+                    z_up_pts = np.asarray(aligned_pcd.points)
+                    y_up_pts = np.column_stack([z_up_pts[:, 0], z_up_pts[:, 2], -z_up_pts[:, 1]])
+                    aligned_pcd.points = o3d.utility.Vector3dVector(y_up_pts)
+                    if aligned_pcd.has_normals():
+                        z_up_n = np.asarray(aligned_pcd.normals)
+                        y_up_n = np.column_stack([z_up_n[:, 0], z_up_n[:, 2], -z_up_n[:, 1]])
+                        aligned_pcd.normals = o3d.utility.Vector3dVector(y_up_n)
+                    filtered_pcd = aligned_pcd
+                    logger.info("Aligned point cloud to RANSAC ground datum (Y-up for glTF/Three.js).")
+                except Exception as align_exc:
+                    logger.warning("Ground alignment skipped in mesh export (non-fatal): %s", align_exc)
+
             # 3. Screened Poisson Surface Reconstruction
             logger.info("Running Screened Poisson surface reconstruction (depth=%d)...", poisson_depth)
             mesh, densities = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(
@@ -149,7 +166,7 @@ class Open3DMeshService:
                 depth=poisson_depth
             )
 
-            # 4. Trim Low-Density Outlier Vertices
+            # 4. Trim Low-Density Outlier Vertices & Floating Disconnected Poisson Blobs
             densities_arr = np.asarray(densities)
             if len(densities_arr) > 0 and density_trim_quantile > 0.0:
                 density_threshold = np.quantile(densities_arr, density_trim_quantile)
@@ -160,11 +177,26 @@ class Open3DMeshService:
                     density_threshold, density_trim_quantile * 100
                 )
 
-            # 5. Clean up mesh topology
+            # 5. Clean up mesh topology & strip disconnected floating blobs
             mesh.remove_degenerate_triangles()
             mesh.remove_duplicated_triangles()
             mesh.remove_duplicated_vertices()
             mesh.remove_non_manifold_edges()
+
+            try:
+                tri_clusters, cluster_n_tris, _ = mesh.cluster_connected_triangles()
+                cluster_n_tris_arr = np.asarray(cluster_n_tris)
+                if len(cluster_n_tris_arr) > 1:
+                    max_tris = int(cluster_n_tris_arr.max())
+                    keep_threshold = max(50, int(max_tris * 0.15))
+                    tri_clusters_arr = np.asarray(tri_clusters)
+                    remove_tri_mask = cluster_n_tris_arr[tri_clusters_arr] < keep_threshold
+                    if np.any(remove_tri_mask):
+                        mesh.remove_triangles_by_mask(remove_tri_mask)
+                        mesh.remove_unreferenced_vertices()
+                        logger.info("Removed floating Poisson islands (< %d faces).", keep_threshold)
+            except Exception as cluster_exc:
+                logger.debug("Cluster pruning skipped: %s", cluster_exc)
 
             vertex_count = len(mesh.vertices)
             face_count = len(mesh.triangles)
@@ -180,28 +212,38 @@ class Open3DMeshService:
                     error_message="Poisson surface reconstruction produced zero valid mesh faces."
                 )
 
-            # 6. Export to GLB format
+            # 6. Export to standards-compliant glTF 2.0 Binary (.glb)
             os.makedirs(os.path.dirname(os.path.abspath(output_glb_path)), exist_ok=True)
             exported = False
 
-            # Try direct Open3D export
-            try:
-                success_o3d = o3d.io.write_triangle_mesh(output_glb_path, mesh)
-                if success_o3d and os.path.exists(output_glb_path) and os.path.getsize(output_glb_path) > 0:
-                    exported = True
-                    logger.info("Exported GLB mesh using Open3D: %s", output_glb_path)
-            except Exception as o3d_exc:
-                logger.debug("Direct Open3D GLB export notice: %s, trying trimesh fallback...", o3d_exc)
+            if trimesh is not None:
+                try:
+                    verts = np.asarray(mesh.vertices)
+                    faces = np.asarray(mesh.triangles)
+                    colors = None
+                    if mesh.has_vertex_colors():
+                        vc = np.clip(np.asarray(mesh.vertex_colors) * 255.0, 0, 255).astype(np.uint8)
+                        if vc.shape[1] == 3:
+                            alpha = np.full((vc.shape[0], 1), 255, dtype=np.uint8)
+                            colors = np.hstack([vc, alpha])
+                        else:
+                            colors = vc
+                    tm = trimesh.Trimesh(vertices=verts, faces=faces, vertex_colors=colors, process=False)
+                    tm.export(output_glb_path, file_type="glb")
+                    if os.path.exists(output_glb_path) and os.path.getsize(output_glb_path) > 0:
+                        exported = True
+                        logger.info("Exported GLB mesh using Trimesh: %s", output_glb_path)
+                except Exception as tm_exc:
+                    logger.debug("Trimesh GLB export notice: %s, trying Open3D fallback...", tm_exc)
 
-            # Fallback to trimesh if direct Open3D glb write failed
-            if not exported and trimesh is not None:
-                verts = np.asarray(mesh.vertices)
-                faces = np.asarray(mesh.triangles)
-                colors = np.asarray(mesh.vertex_colors) if mesh.has_vertex_colors() else None
-                tm = trimesh.Trimesh(vertices=verts, faces=faces, vertex_colors=colors)
-                tm.export(output_glb_path, file_type="glb")
-                exported = True
-                logger.info("Exported GLB mesh using Trimesh: %s", output_glb_path)
+            if not exported:
+                try:
+                    success_o3d = o3d.io.write_triangle_mesh(output_glb_path, mesh)
+                    if success_o3d and os.path.exists(output_glb_path) and os.path.getsize(output_glb_path) > 0:
+                        exported = True
+                        logger.info("Exported GLB mesh using Open3D: %s", output_glb_path)
+                except Exception as o3d_exc:
+                    logger.debug("Open3D GLB export failed: %s", o3d_exc)
 
             if not exported or not os.path.exists(output_glb_path):
                 return MeshGenerationResult(
