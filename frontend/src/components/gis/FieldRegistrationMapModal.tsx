@@ -136,6 +136,9 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeSearching, setPlaceSearching] = useState(false);
   const [placeResults, setPlaceResults] = useState<{ display_name: string; lat: number; lon: number }[]>([]);
+  const [placeNotFound, setPlaceNotFound] = useState(false);
+  const [manualLat, setManualLat] = useState('');
+  const [manualLon, setManualLon] = useState('');
   const [officialRecordedArea, setOfficialRecordedArea] = useState<number | null>(null);
   const [cadastralSource, setCadastralSource] = useState<string>(
     'Farmer Digitized Boundary (Awaiting Official Cadastral Survey Verification)'
@@ -545,6 +548,8 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
   const dropAndLookupPin = (lat: number, lon: number, accuracy?: number, targetZoom?: number) => {
     const cleanLat = Number(lat.toFixed(6));
     const cleanLon = Number(lon.toFixed(6));
+    setManualLat(cleanLat.toFixed(6));
+    setManualLon(cleanLon.toFixed(6));
     const effAccuracy = accuracy ?? 15;
     const isCoarse = accuracy !== undefined && accuracy > 500;
     const zoomLevel = targetZoom ?? (accuracy && accuracy > 5000 ? 13 : isCoarse ? 15 : 18);
@@ -624,6 +629,8 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
         const nextPos = gpsMarker.getLatLng();
         const dLat = Number(nextPos.lat.toFixed(6));
         const dLon = Number(nextPos.lng.toFixed(6));
+        setManualLat(dLat.toFixed(6));
+        setManualLon(dLon.toFixed(6));
         if (gpsAccuracyCircleRef.current) {
           gpsAccuracyCircleRef.current.setLatLng([dLat, dLon]);
           gpsAccuracyCircleRef.current.setRadius(15);
@@ -645,22 +652,92 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
     performGpsParcelLookup(cleanLat, cleanLon, accuracy);
   };
 
-  // Search village/landmark or lat,lon directly on the map (for laptops without GPS)
+  // Parse decimal ("20.2588, 85.7884" / "20.2588 85.7884"), DMS ("28°33'54.4\"N 77°13'04.1\"E"),
+  // DDM ("28°33.9'N 77°13.06'E"), cardinal decimal ("28.5651° N, 77.2178° E"), or Maps URLs
+  const parseCoordinateInput = (input: string): { lat: number; lon: number } | null => {
+    const text = input.trim();
+    if (!text) return null;
+
+    // 1. Google Maps URL "@lat,lon" or "q=lat,lon"
+    const urlMatch = text.match(/(?:@|[?&](?:q|ll|query)=)(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/i);
+    if (urlMatch) {
+      const lat = parseFloat(urlMatch[1]);
+      const lon = parseFloat(urlMatch[2]);
+      if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) return { lat, lon };
+    }
+
+    // 2. DMS / DDM pairs e.g. 28°33'54.4"N 77°13'04.1"E
+    const dmsPartRegex = /(\d{1,3})\s*[°º]\s*(\d{1,2}(?:\.\d+)?)\s*(?:['′’]\s*(\d{1,2}(?:\.\d+)?)\s*(?:["″”])?)?\s*([NSEW])/gi;
+    const dmsMatches = Array.from(text.matchAll(dmsPartRegex));
+    if (dmsMatches.length === 2) {
+      const toDec = (m: RegExpMatchArray) => {
+        const deg = parseFloat(m[1]);
+        const min = parseFloat(m[2] || '0');
+        const sec = parseFloat(m[3] || '0');
+        const hem = m[4].toUpperCase();
+        if (min >= 60 || sec >= 60) return NaN;
+        let val = deg + min / 60 + sec / 3600;
+        if (hem === 'S' || hem === 'W') val = -val;
+        return val;
+      };
+      const firstIsLon = dmsMatches[0][4].toUpperCase() === 'E' || dmsMatches[0][4].toUpperCase() === 'W';
+      const latVal = toDec(firstIsLon ? dmsMatches[1] : dmsMatches[0]);
+      const lonVal = toDec(firstIsLon ? dmsMatches[0] : dmsMatches[1]);
+      if (
+        !Number.isNaN(latVal) &&
+        !Number.isNaN(lonVal) &&
+        latVal >= -90 &&
+        latVal <= 90 &&
+        lonVal >= -180 &&
+        lonVal <= 180
+      ) {
+        return { lat: latVal, lon: lonVal };
+      }
+    }
+
+    // 3. Decimal degrees with hemisphere/degree symbol e.g. "28.5651° N, 77.2178° E"
+    const decHemRegex = /^\s*(-?\d+(?:\.\d+)?)\s*°?\s*([NS])?\s*[,;\s]+\s*(-?\d+(?:\.\d+)?)\s*°?\s*([EW])?\s*$/i;
+    const decMatch = text.match(decHemRegex);
+    if (decMatch) {
+      let lat = parseFloat(decMatch[1]);
+      let lon = parseFloat(decMatch[3]);
+      if (decMatch[2]?.toUpperCase() === 'S') lat = -Math.abs(lat);
+      if (decMatch[4]?.toUpperCase() === 'W') lon = -Math.abs(lon);
+      if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+        return { lat, lon };
+      }
+    }
+
+    return null;
+  };
+
+  // Go directly to exact manual latitude & longitude inputs (supports decimal or full DMS string)
+  const handleManualLatLonJump = () => {
+    setError(null);
+    const combined = parseCoordinateInput(`${manualLat} ${manualLon}`) || parseCoordinateInput(manualLat);
+    if (!combined) {
+      setError('Enter valid Latitude (-90 to 90) & Longitude (-180 to 180), e.g. 20.2588, 85.7884 or 28°33\'54.4"N 77°13\'04.1"E.');
+      return;
+    }
+    setPlaceResults([]);
+    setPlaceNotFound(false);
+    dropAndLookupPin(combined.lat, combined.lon, undefined, 18);
+  };
+
+  // Search village/landmark or exact coordinates (decimal or DMS) directly on the map
   const handlePlaceSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const raw = placeQuery.trim();
     if (!raw) return;
 
-    // Support direct "lat, lon" input
-    const coordMatch = raw.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
-    if (coordMatch) {
-      const parsedLat = parseFloat(coordMatch[1]);
-      const parsedLon = parseFloat(coordMatch[2]);
-      if (parsedLat >= -90 && parsedLat <= 90 && parsedLon >= -180 && parsedLon <= 180) {
-        setPlaceResults([]);
-        dropAndLookupPin(parsedLat, parsedLon, undefined, 18);
-        return;
-      }
+    setPlaceNotFound(false);
+    setError(null);
+
+    const parsed = parseCoordinateInput(raw);
+    if (parsed) {
+      setPlaceResults([]);
+      dropAndLookupPin(parsed.lat, parsed.lon, undefined, 18);
+      return;
     }
 
     setPlaceSearching(true);
@@ -669,12 +746,15 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
         `/api/cadastral/search-place?q=${encodeURIComponent(raw)}`
       );
       setPlaceResults(results);
-      if (results.length === 1) {
+      if (results.length === 0) {
+        setPlaceNotFound(true);
+      } else if (results.length === 1) {
         setPlaceResults([]);
         dropAndLookupPin(results[0].lat, results[0].lon, undefined, 18);
       }
     } catch (err) {
       console.error('Place search failed:', err);
+      setPlaceNotFound(true);
     } finally {
       setPlaceSearching(false);
     }
@@ -1279,6 +1359,62 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
                   </>
                 )}
               </button>
+
+              {/* Exact Coordinate Direct Jump (Decimal Lat/Lon or pasted DMS) */}
+              <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[10px] font-mono uppercase font-semibold text-[#64746A]">
+                    GO TO EXACT LAT / LON COORDINATES
+                  </label>
+                  <span className="text-[9px] font-mono text-slate-400">Decimal or DMS</span>
+                </div>
+                <div className="grid grid-cols-12 gap-1.5">
+                  <input
+                    type="text"
+                    value={manualLat}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const autoPair = parseCoordinateInput(val);
+                      if (autoPair) {
+                        setManualLat(autoPair.lat.toFixed(6));
+                        setManualLon(autoPair.lon.toFixed(6));
+                      } else {
+                        setManualLat(val);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleManualLatLonJump();
+                      }
+                    }}
+                    placeholder="Lat (e.g. 20.2588)"
+                    className="col-span-5 px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[#172B22] placeholder:text-slate-400 text-[11px] font-mono focus:outline-none focus:border-[#008C45]"
+                  />
+                  <input
+                    type="text"
+                    value={manualLon}
+                    onChange={(e) => setManualLon(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleManualLatLonJump();
+                      }
+                    }}
+                    placeholder="Lon (e.g. 85.7884)"
+                    className="col-span-4 px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[#172B22] placeholder:text-slate-400 text-[11px] font-mono focus:outline-none focus:border-[#008C45]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleManualLatLonJump}
+                    className="col-span-3 px-2 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white border border-blue-200 font-semibold text-[11px] flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    title="Fly satellite map and drop pin at these exact coordinates"
+                  >
+                    <Crosshair className="w-3 h-3 shrink-0" />
+                    <span>Go</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Step 3: Crop & Area Verification */}
@@ -1440,14 +1576,17 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
               </div>
 
               {/* Quick Place / Coordinate Pin Search (for laptops without hardware GPS) */}
-              <div className="relative max-w-xs pointer-events-auto">
+              <div className="relative w-[300px] sm:w-[355px] pointer-events-auto">
                 <form onSubmit={handlePlaceSearch} className="flex items-center gap-1 bg-white/95 rounded-xl border border-slate-300 shadow-md px-2.5 py-1">
                   <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <input
                     type="text"
                     value={placeQuery}
-                    onChange={(e) => setPlaceQuery(e.target.value)}
-                    placeholder="Jump pin: village/landmark or lat, lon"
+                    onChange={(e) => {
+                      setPlaceQuery(e.target.value);
+                      if (placeNotFound) setPlaceNotFound(false);
+                    }}
+                    placeholder={'Place, lat/lon, or 28°33\'54.4"N 77°13\'04.1"E'}
                     className="w-full bg-transparent text-[11px] text-[#172B22] placeholder:text-slate-400 focus:outline-none py-0.5"
                   />
                   <button
@@ -1458,6 +1597,11 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
                     {placeSearching ? '...' : 'Go'}
                   </button>
                 </form>
+                {placeNotFound && (
+                  <div className="mt-1 px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[10px] shadow-md">
+                    Location not found. Try a village name, <span className="font-mono">20.2588, 85.7884</span>, or <span className="font-mono">28°33'54.4"N 77°13'04.1"E</span>.
+                  </div>
+                )}
                 {placeResults.length > 0 && (
                   <div className="mt-1 rounded-xl bg-white border border-slate-200 shadow-lg max-h-40 overflow-y-auto divide-y divide-slate-100">
                     {placeResults.map((item, idx) => (
