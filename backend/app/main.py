@@ -17,6 +17,8 @@ from app.routers.processing import router as processing_router
 from app.routers.heaps import router as heaps_router
 from app.routers.yields import router as yields_router
 from app.routers.government import router as government_router
+from app.routers.notifications import router as notifications_router
+from app.routers.reports import router as reports_router
 
 
 @asynccontextmanager
@@ -77,6 +79,8 @@ app.include_router(processing_router)
 app.include_router(heaps_router)
 app.include_router(yields_router)
 app.include_router(government_router)
+app.include_router(notifications_router)
+app.include_router(reports_router)
 
 # Static Files for Uploads (Surveys, 3D Reconstructions .glb/.ply)
 from fastapi.staticfiles import StaticFiles

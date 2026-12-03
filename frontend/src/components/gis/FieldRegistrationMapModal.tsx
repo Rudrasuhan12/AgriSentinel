@@ -27,6 +27,41 @@ interface FieldRegistrationMapModalProps {
   defaultDistrict?: string;
 }
 
+interface GpsLookupResult {
+  matched: boolean;
+  snapped: boolean;
+  source: 'postgis_cadastral' | 'reverse_geocode';
+  state?: string;
+  district?: string | null;
+  tahasil?: string | null;
+  mouza?: string | null;
+  khata_no?: string | null;
+  plot_no?: string | null;
+  owner_name?: string | null;
+  kisam?: string | null;
+  crop_variety?: string | null;
+  area_acres?: number | null;
+  calculated_area_acres?: number | null;
+  boundary_geojson?: {
+    type: string;
+    coordinates: any;
+  } | null;
+  surrounding_parcels?: {
+    plot_number: string;
+    khata_number: string;
+    recorded_area_acres: number;
+    geometry: {
+      type: string;
+      coordinates: any;
+    };
+  }[];
+  centroid?: [number, number] | null;
+  bbox?: [number, number, number, number] | null;
+  verification_status?: string | null;
+  source_reference?: string | null;
+  message?: string | null;
+}
+
 interface CadastralLookupResult {
   success: boolean;
   parcel?: {
@@ -42,7 +77,7 @@ interface CadastralLookupResult {
     calculated_area_acres: number;
     geometry: {
       type: string;
-      coordinates: number[][][];
+      coordinates: any;
     };
     crs?: string;
     centroid?: [number, number];
@@ -57,7 +92,7 @@ interface CadastralLookupResult {
     recorded_area_acres: number;
     geometry: {
       type: string;
-      coordinates: number[][][];
+      coordinates: any;
     };
   }[];
   multiple_matches?: boolean;
@@ -86,11 +121,21 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
   const [plotNumber, setPlotNumber] = useState('');
   const [crop, setCrop] = useState('Paddy (Swarna MTU)');
   const [enteredArea, setEnteredArea] = useState('');
+  const areaManuallyEditedRef = useRef(false);
 
   // Cadastral Search & Geometry state
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupStatus, setLookupStatus] = useState<'idle' | 'searching' | 'found' | 'not_found' | 'multiple' | 'error'>('idle');
   const [lookupMessage, setLookupMessage] = useState<string | null>(null);
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsBanner, setGpsBanner] = useState<{
+    type: 'matched' | 'unmatched' | 'coarse' | 'error';
+    text: string;
+    coordsLabel?: string;
+  } | null>(null);
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeSearching, setPlaceSearching] = useState(false);
+  const [placeResults, setPlaceResults] = useState<{ display_name: string; lat: number; lon: number }[]>([]);
   const [officialRecordedArea, setOfficialRecordedArea] = useState<number | null>(null);
   const [cadastralSource, setCadastralSource] = useState<string>(
     'Farmer Digitized Boundary (Awaiting Official Cadastral Survey Verification)'
@@ -99,6 +144,7 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
 
   // Spatial Drawing & Area Calculation
   const [polygonCoords, setPolygonCoords] = useState<[number, number][]>([]);
+  const polygonCoordsRef = useRef<[number, number][]>([]);
   const [calculatedAreaAcres, setCalculatedAreaAcres] = useState<number>(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +162,8 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
   const surroundingGroupRef = useRef<L.FeatureGroup | null>(null);
   const markersRef = useRef<L.Marker[]>([]);
   const centroidMarkerRef = useRef<L.Marker | null>(null);
+  const gpsMarkerRef = useRef<L.Marker | null>(null);
+  const gpsAccuracyCircleRef = useRef<L.Circle | null>(null);
 
   // 1. Initialize Leaflet Map
   useEffect(() => {
@@ -158,16 +206,14 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
       const surrGroup = L.featureGroup().addTo(map);
       surroundingGroupRef.current = surrGroup;
 
-      // Click event to place parcel boundary vertices manually
+      // Click event to place numbered corner vertices manually
       map.on('click', (e: L.LeafletMouseEvent) => {
         const lat = Number(e.latlng.lat.toFixed(6));
         const lng = Number(e.latlng.lng.toFixed(6));
-
-        setPolygonCoords((prev) => {
-          const next = [...prev, [lat, lng] as [number, number]];
-          updateMapDrawings(next, map);
-          return next;
-        });
+        const next = [...polygonCoordsRef.current, [lat, lng] as [number, number]];
+        polygonCoordsRef.current = next;
+        setPolygonCoords(next);
+        updateMapDrawings(next, map);
       });
     }, 150);
 
@@ -177,6 +223,12 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
       }
+      markersRef.current = [];
+      drawnPolygonRef.current = null;
+      centroidMarkerRef.current = null;
+      surroundingGroupRef.current = null;
+      gpsMarkerRef.current = null;
+      gpsAccuracyCircleRef.current = null;
     };
   }, [isOpen]);
 
@@ -196,46 +248,537 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
     }
   };
 
-  // Locate Farmer's Live GPS Position
+  // Extract outer ring [lat, lon][] from GeoJSON Polygon or MultiPolygon
+  const extractOuterRing = (geometry: { type: string; coordinates: any }): [number, number][] => {
+    if (!geometry || !geometry.coordinates) return [];
+    const ring =
+      geometry.type === 'MultiPolygon'
+        ? geometry.coordinates[0]?.[0] || []
+        : geometry.coordinates[0] || [];
+    return ring.map((pt: number[]) => [pt[1], pt[0]] as [number, number]);
+  };
+
+  // Clear existing polygon/centroid/surrounding overlays (without removing GPS pin/accuracy circle)
+  const clearParcelOverlays = (map: L.Map) => {
+    markersRef.current.forEach((m) => map.removeLayer(m));
+    markersRef.current = [];
+    if (centroidMarkerRef.current) {
+      map.removeLayer(centroidMarkerRef.current);
+      centroidMarkerRef.current = null;
+    }
+    if (drawnPolygonRef.current) {
+      map.removeLayer(drawnPolygonRef.current);
+      drawnPolygonRef.current = null;
+    }
+    if (surroundingGroupRef.current) {
+      surroundingGroupRef.current.clearLayers();
+    }
+  };
+
+  // Render resolved cadastral parcel polygon, centroid, vertices & surrounding parcels
+  const renderResolvedCadastralOnMap = (params: {
+    geometry: { type: string; coordinates: any };
+    plot_number: string;
+    khata_number: string;
+    district: string;
+    tahasil: string;
+    mouza: string;
+    recorded_area_acres: number;
+    source: string;
+    verification_status: string;
+    centroid?: [number, number] | null;
+    bbox?: [number, number, number, number] | null;
+    suppressPopup?: boolean;
+    surrounding_parcels?: {
+      plot_number: string;
+      khata_number: string;
+      recorded_area_acres: number;
+      geometry: { type: string; coordinates: any };
+    }[];
+  }) => {
+    const leafletCoords = extractOuterRing(params.geometry);
+    if (leafletCoords.length < 3) return;
+
+    // Remove closing coordinate if equal to start point
+    const first = leafletCoords[0];
+    const last = leafletCoords[leafletCoords.length - 1];
+    const distinctCoords =
+      first[0] === last[0] && first[1] === last[1] ? leafletCoords.slice(0, -1) : leafletCoords;
+    polygonCoordsRef.current = distinctCoords;
+    setPolygonCoords(distinctCoords);
+
+    const areaM2 = computeGeodesicPolygonArea(distinctCoords);
+    const acres = Number((areaM2 * 0.000247105).toFixed(2));
+    setCalculatedAreaAcres(acres);
+
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    clearParcelOverlays(map);
+
+    // 1. Render Surrounding Cadastral Parcels with subtle dashed lines
+    if (params.surrounding_parcels && surroundingGroupRef.current) {
+      params.surrounding_parcels.forEach((surr) => {
+        const surrCoords = extractOuterRing(surr.geometry);
+        if (surrCoords.length < 3) return;
+        const surrPoly = L.polygon(surrCoords, {
+          color: '#94A3B8',
+          weight: 1.5,
+          dashArray: '4, 4',
+          fillColor: '#64748B',
+          fillOpacity: 0.1,
+        });
+        surrPoly.bindTooltip(`Plot #${surr.plot_number} (${surr.recorded_area_acres} Ac)`, {
+          direction: 'center',
+          className: 'font-mono text-[10px]',
+        });
+        surroundingGroupRef.current?.addLayer(surrPoly);
+      });
+    }
+
+    // 2. Render Main Target Parcel in Bright Emerald Green
+    const targetPoly = L.polygon(leafletCoords, {
+      color: '#00E676',
+      fillColor: '#008C45',
+      fillOpacity: 0.35,
+      weight: 3,
+    }).addTo(map);
+
+    // 3. Add Centroid Marker at the polygon centroid
+    const centroidLatLng: [number, number] = params.centroid
+      ? [params.centroid[0], params.centroid[1]]
+      : [targetPoly.getBounds().getCenter().lat, targetPoly.getBounds().getCenter().lng];
+
+    const centroidIcon = L.divIcon({
+      className: 'custom-centroid-marker',
+      html: `<div style="
+        background: #008C45;
+        color: #FFFFFF;
+        border: 2px solid #FFFFFF;
+        border-radius: 50%;
+        width: 28px;
+        height: 28px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+        font-size: 13px;
+        line-height: 1;
+      ">📍</div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+    });
+
+    const centroidMarker = L.marker(centroidLatLng as L.LatLngExpression, { icon: centroidIcon }).addTo(map);
+    centroidMarker.bindTooltip(`Plot #${params.plot_number} Centroid`, {
+      direction: 'top',
+      offset: [0, -12],
+      className: 'font-semibold text-xs',
+    });
+    centroidMarkerRef.current = centroidMarker;
+
+    // 4. Draw vertex circle markers on boundary corners
+    distinctCoords.forEach((pt, index) => {
+      const vMarker = L.circleMarker(pt, {
+        radius: 5,
+        color: '#008C45',
+        fillColor: '#FFFFFF',
+        fillOpacity: 1,
+        weight: 2,
+      }).addTo(map);
+      vMarker.bindTooltip(`Vertex ${index + 1}: [${pt[0].toFixed(5)}, ${pt[1].toFixed(5)}]`, {
+        direction: 'top',
+        className: 'font-mono text-[10px]',
+      });
+      markersRef.current.push(vMarker as any);
+    });
+
+    // 5. Detailed parcel popup with CRS and administrative identifiers
+    targetPoly.bindPopup(`
+      <div style="font-family: sans-serif; font-size: 12px; line-height: 1.5; color: #172B22; min-width: 220px;">
+        <div style="font-weight: bold; color: #008C45; font-size: 13px; margin-bottom: 4px; border-bottom: 1px solid #E2E8F0; padding-bottom: 4px;">
+          Plot #${params.plot_number} (Khata: ${params.khata_number})
+        </div>
+        <div><strong>District:</strong> ${params.district}</div>
+        <div><strong>Tahasil:</strong> ${params.tahasil}</div>
+        <div><strong>Revenue Mouza:</strong> ${params.mouza}</div>
+        <div><strong>Recorded Area:</strong> ${params.recorded_area_acres} Acres</div>
+        <div><strong>Calculated Geodesic Area:</strong> ${acres} Acres</div>
+        <div><strong>CRS:</strong> EPSG:4326</div>
+        <div><strong>Source:</strong> ${params.source}</div>
+        <div style="margin-top: 6px; padding: 2px 6px; background: #E6F4EA; color: #137333; border-radius: 4px; font-weight: 600; display: inline-block;">
+          ✓ ${params.verification_status}
+        </div>
+      </div>
+    `);
+
+    drawnPolygonRef.current = targetPoly;
+
+    // 6. Zoom directly to parcel bounding box with comfortable padding
+    if (params.bbox && params.bbox.length === 4) {
+      const [minLon, minLat, maxLon, maxLat] = params.bbox;
+      const bounds = L.latLngBounds([minLat, minLon], [maxLat, maxLon]);
+      map.fitBounds(bounds, { padding: [50, 50], maxZoom: 18 });
+    } else {
+      map.fitBounds(targetPoly.getBounds(), { padding: [50, 50], maxZoom: 18 });
+    }
+
+    if (!params.suppressPopup) {
+      targetPoly.openPopup();
+    }
+  };
+
+  // Reverse-Parcel GPS Lookup (KYL-Odisha workflow)
+  const performGpsParcelLookup = async (lat: number, lon: number, accuracyMeters?: number) => {
+    setError(null);
+    setLookupMessage(null);
+    setGpsLoading(true);
+    setLookupStatus('searching');
+
+    const accLabel =
+      accuracyMeters !== undefined
+        ? accuracyMeters >= 1000
+          ? ` (±${(accuracyMeters / 1000).toFixed(1)} km IP/network)`
+          : ` (±${Math.round(accuracyMeters)}m)`
+        : '';
+    const coordsLabel = `${lat.toFixed(6)}, ${lon.toFixed(6)}${accLabel}`;
+    const isCoarseNetworkFix = accuracyMeters !== undefined && accuracyMeters > 500;
+
+    try {
+      const res = await api.get<GpsLookupResult>(
+        `/api/cadastral/by-gps?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`
+      );
+
+      if (res.matched && res.boundary_geojson) {
+        if (res.district) setDistrict(res.district);
+        if (res.tahasil) setSubDistrict(res.tahasil);
+        if (res.mouza) setVillage(res.mouza);
+        if (res.khata_no) setKhataNumber(res.khata_no);
+        if (res.plot_no) setPlotNumber(res.plot_no);
+        if (res.crop_variety) setCrop(res.crop_variety);
+
+        const recArea = res.area_acres ?? res.calculated_area_acres ?? 0;
+        if (recArea > 0) {
+          areaManuallyEditedRef.current = false;
+          setEnteredArea(recArea.toString());
+          setOfficialRecordedArea(recArea);
+        }
+
+        const isOfficial = res.verification_status === 'OFFICIAL_CADASTRAL';
+        const sourceLabel = isOfficial
+          ? res.snapped
+            ? 'Odisha Bhulekh GPS Match (Snapped within 10m of boundary)'
+            : 'Odisha Bhulekh GPS Cadastral Match (PostGIS ST_Contains)'
+          : 'Farmer GPS Demarcation (Saved in PostGIS)';
+        setCadastralSource(sourceLabel);
+        setIsOfficialCadastral(isOfficial);
+        setLookupStatus('found');
+        const msg =
+          res.message ||
+          `Matched Plot #${res.plot_no} (Khata ${res.khata_no}) in ${res.mouza}, ${res.tahasil}.`;
+        setLookupMessage(msg);
+        setGpsBanner(
+          isCoarseNetworkFix
+            ? {
+                type: 'coarse',
+                text: 'Browser returned a coarse PC/IP location rather than real GPS. Turn on Windows Location Services or use "Jump pin" on the map if this is not your field.',
+                coordsLabel,
+              }
+            : { type: 'matched', text: msg, coordsLabel }
+        );
+
+        renderResolvedCadastralOnMap({
+          geometry: res.boundary_geojson,
+          plot_number: res.plot_no || '',
+          khata_number: res.khata_no || '',
+          district: res.district || '',
+          tahasil: res.tahasil || '',
+          mouza: res.mouza || '',
+          recorded_area_acres: recArea,
+          source: sourceLabel,
+          verification_status: res.verification_status || 'OFFICIAL_CADASTRAL',
+          centroid: res.centroid,
+          bbox: res.bbox,
+          suppressPopup: isCoarseNetworkFix,
+          surrounding_parcels: res.surrounding_parcels,
+        });
+      } else {
+        // Fallback: Reverse-geocode administrative hierarchy only
+        if (res.district) setDistrict(res.district);
+        if (res.tahasil) setSubDistrict(res.tahasil);
+        if (res.mouza) setVillage(res.mouza);
+
+        // If switching away from a previously auto-loaded official plot, clear stale official geometry
+        if (isOfficialCadastral && mapInstanceRef.current) {
+          clearParcelOverlays(mapInstanceRef.current);
+          polygonCoordsRef.current = [];
+          setPolygonCoords([]);
+          setCalculatedAreaAcres(0);
+          setOfficialRecordedArea(null);
+        }
+
+        setIsOfficialCadastral(false);
+        setCadastralSource('Farmer GPS Demarcation (Awaiting Official Cadastral Survey Verification)');
+        setLookupStatus('idle');
+        setGpsBanner({
+          type: isCoarseNetworkFix ? 'coarse' : 'unmatched',
+          text: isCoarseNetworkFix
+            ? 'Approximate PC/IP network location detected (browser has no hardware GPS). Use the Search box on the map or drag the blue pin to your exact field, then tap 4 corners.'
+            : res.message ||
+              'Location pinned! Tap 4 corner points around your field on the satellite map (or enter Khata/Plot manually).',
+          coordsLabel,
+        });
+      }
+    } catch (err: any) {
+      setLookupStatus('error');
+      setGpsBanner({
+        type: 'error',
+        text: err.message || 'Reverse-parcel GPS lookup failed. You can still tap 3+ vertices manually on the map.',
+        coordsLabel,
+      });
+    } finally {
+      setGpsLoading(false);
+    }
+  };
+
+  // Drop or move draggable location pin and run reverse-parcel lookup
+  const dropAndLookupPin = (lat: number, lon: number, accuracy?: number, targetZoom?: number) => {
+    const cleanLat = Number(lat.toFixed(6));
+    const cleanLon = Number(lon.toFixed(6));
+    const effAccuracy = accuracy ?? 15;
+    const isCoarse = accuracy !== undefined && accuracy > 500;
+    const zoomLevel = targetZoom ?? (accuracy && accuracy > 5000 ? 13 : isCoarse ? 15 : 18);
+
+    if (mapInstanceRef.current) {
+      const map = mapInstanceRef.current;
+      map.flyTo([cleanLat, cleanLon], zoomLevel, { duration: 0.9 });
+
+      if (gpsAccuracyCircleRef.current) {
+        map.removeLayer(gpsAccuracyCircleRef.current);
+        gpsAccuracyCircleRef.current = null;
+      }
+      if (gpsMarkerRef.current) {
+        map.removeLayer(gpsMarkerRef.current);
+        gpsMarkerRef.current = null;
+      }
+
+      // Cap huge desktop IP circles visually so they don't obscure the entire state map
+      const visualRadius = isCoarse ? 250 : Math.max(effAccuracy, 5);
+      const accuracyCircle = L.circle([cleanLat, cleanLon], {
+        radius: visualRadius,
+        color: isCoarse ? '#D97706' : '#2563EB',
+        fillColor: isCoarse ? '#F59E0B' : '#3B82F6',
+        fillOpacity: 0.14,
+        weight: 1.5,
+        dashArray: '4, 4',
+        interactive: false,
+      }).addTo(map);
+      gpsAccuracyCircleRef.current = accuracyCircle;
+
+      const gpsPinIcon = L.divIcon({
+        className: 'custom-gps-pin-marker',
+        html: `<div style="
+          position: relative;
+          width: 24px;
+          height: 24px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        ">
+          <div style="
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: ${isCoarse ? '#D97706' : '#2563EB'};
+            border: 3px solid #FFFFFF;
+            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.75);
+            cursor: grab;
+          "></div>
+        </div>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
+      });
+
+      const gpsMarker = L.marker([cleanLat, cleanLon], {
+        draggable: true,
+        icon: gpsPinIcon,
+        zIndexOffset: 1000,
+      }).addTo(map);
+
+      const accText =
+        accuracy !== undefined
+          ? accuracy >= 1000
+            ? `±${(accuracy / 1000).toFixed(1)} km IP estimate`
+            : `±${Math.round(accuracy)} m`
+          : 'Pinned manually';
+
+      gpsMarker.bindPopup(
+        `<div style="font-family: monospace; font-size: 11px; line-height: 1.4;">
+          <strong>${isCoarse ? 'Coarse Network Location' : 'Your Location Pin'} (${accText})</strong><br/>
+          Lat: ${cleanLat.toFixed(6)}, Lon: ${cleanLon.toFixed(6)}<br/>
+          <span style="color:#2563EB;">Drag pin to your exact field</span>
+        </div>`
+      );
+
+      gpsMarker.on('dragend', () => {
+        const nextPos = gpsMarker.getLatLng();
+        const dLat = Number(nextPos.lat.toFixed(6));
+        const dLon = Number(nextPos.lng.toFixed(6));
+        if (gpsAccuracyCircleRef.current) {
+          gpsAccuracyCircleRef.current.setLatLng([dLat, dLon]);
+          gpsAccuracyCircleRef.current.setRadius(15);
+          gpsAccuracyCircleRef.current.setStyle({ color: '#2563EB', fillColor: '#3B82F6' });
+        }
+        gpsMarker.setPopupContent(
+          `<div style="font-family: monospace; font-size: 11px; line-height: 1.4;">
+            <strong>Pinned Field Location</strong><br/>
+            Lat: ${dLat.toFixed(6)}, Lon: ${dLon.toFixed(6)}<br/>
+            <span style="color:#2563EB;">Re-running KYL cadastral lookup...</span>
+          </div>`
+        );
+        performGpsParcelLookup(dLat, dLon);
+      });
+
+      gpsMarkerRef.current = gpsMarker;
+    }
+
+    performGpsParcelLookup(cleanLat, cleanLon, accuracy);
+  };
+
+  // Search village/landmark or lat,lon directly on the map (for laptops without GPS)
+  const handlePlaceSearch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const raw = placeQuery.trim();
+    if (!raw) return;
+
+    // Support direct "lat, lon" input
+    const coordMatch = raw.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+    if (coordMatch) {
+      const parsedLat = parseFloat(coordMatch[1]);
+      const parsedLon = parseFloat(coordMatch[2]);
+      if (parsedLat >= -90 && parsedLat <= 90 && parsedLon >= -180 && parsedLon <= 180) {
+        setPlaceResults([]);
+        dropAndLookupPin(parsedLat, parsedLon, undefined, 18);
+        return;
+      }
+    }
+
+    setPlaceSearching(true);
+    try {
+      const results = await api.get<{ display_name: string; lat: number; lon: number }[]>(
+        `/api/cadastral/search-place?q=${encodeURIComponent(raw)}`
+      );
+      setPlaceResults(results);
+      if (results.length === 1) {
+        setPlaceResults([]);
+        dropAndLookupPin(results[0].lat, results[0].lon, undefined, 18);
+      }
+    } catch (err) {
+      console.error('Place search failed:', err);
+    } finally {
+      setPlaceSearching(false);
+    }
+  };
+
+  // Locate Farmer's Live GPS Position without dual-call race conditions:
+  // 1. Query standard OS/Wi-Fi geolocation with 60s cache tolerance so Windows laptops don't
+  //    drop back to a ±100 km IP estimate when Wi-Fi scanning is throttled.
+  // 2. If the first response is a coarse IP estimate (> 2000m), hold briefly (up to 4s) via
+  //    watchPosition for a genuine Wi-Fi / GNSS fix before falling back.
   const handleLocateGPS = () => {
     if (!navigator.geolocation) {
-      alert('Geolocation is not supported by your browser.');
+      setError('Geolocation is not supported by your browser.');
       return;
     }
+
+    setError(null);
+    setGpsLoading(true);
+    setPlaceResults([]);
+
+    const refineWithGnssIfMobile = (initialAcc: number) => {
+      if (initialAcc <= 50) return;
+      navigator.geolocation.getCurrentPosition(
+        (gnssPos) => {
+          const gAcc = gnssPos.coords.accuracy ?? Infinity;
+          // Only upgrade if GNSS gives a genuine field-level improvement (< 200m and >2x tighter)
+          if (gAcc < 200 && gAcc < initialAcc * 0.5) {
+            dropAndLookupPin(gnssPos.coords.latitude, gnssPos.coords.longitude, gnssPos.coords.accuracy);
+          }
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 7000, maximumAge: 30000 }
+      );
+    };
+
+    const waitForTighterFix = (coarseFallback: GeolocationPosition | null) => {
+      let bestPos: GeolocationPosition | null = coarseFallback;
+      let done = false;
+      let watchId: number | null = null;
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+        if (timerId !== null) clearTimeout(timerId);
+
+        if (bestPos) {
+          dropAndLookupPin(bestPos.coords.latitude, bestPos.coords.longitude, bestPos.coords.accuracy);
+        } else {
+          setGpsLoading(false);
+          setGpsBanner({
+            type: 'error',
+            text: 'Could not acquire GPS fix. Turn on Windows Location Services or use "Jump pin" on the map.',
+          });
+        }
+      };
+
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const acc = pos.coords.accuracy ?? Infinity;
+          if (!bestPos || acc < (bestPos.coords.accuracy ?? Infinity)) {
+            bestPos = pos;
+          }
+          if (acc <= 2000) {
+            finish();
+          }
+        },
+        () => {
+          finish();
+        },
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
+      );
+
+      timerId = setTimeout(finish, 4000);
+    };
+
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        if (mapInstanceRef.current) {
-          mapInstanceRef.current.setView([lat, lng], 17);
-          L.circleMarker([lat, lng], {
-            radius: 8,
-            color: '#ffffff',
-            fillColor: '#3B82F6',
-            fillOpacity: 0.9,
-            weight: 2,
-          })
-            .addTo(mapInstanceRef.current)
-            .bindPopup('Your Current GPS Location')
-            .openPopup();
+        const acc = pos.coords.accuracy ?? Infinity;
+        if (acc <= 2000) {
+          dropAndLookupPin(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
+          refineWithGnssIfMobile(acc);
+        } else {
+          // Hold coarse ±100km IP fix up to 4s while Wi-Fi / GNSS warms up
+          waitForTighterFix(pos);
         }
       },
-      (err) => {
-        alert('Could not retrieve GPS coordinates: ' + err.message);
-      }
+      () => {
+        waitForTighterFix(null);
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
     );
   };
 
   // Undo Last Vertex
   const handleUndoVertex = () => {
-    setPolygonCoords((prev) => {
-      if (prev.length === 0) return prev;
-      const next = prev.slice(0, -1);
-      if (mapInstanceRef.current) {
-        updateMapDrawings(next, mapInstanceRef.current);
-      }
-      return next;
-    });
+    if (polygonCoordsRef.current.length === 0) return;
+    const next = polygonCoordsRef.current.slice(0, -1);
+    polygonCoordsRef.current = next;
+    setPolygonCoords(next);
+    if (mapInstanceRef.current) {
+      updateMapDrawings(next, mapInstanceRef.current);
+    }
   };
 
   // 2. Cadastral Spatial Lookup Function
@@ -248,6 +791,7 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
   }) => {
     setError(null);
     setLookupMessage(null);
+    setGpsBanner(null);
 
     const targetPlot = (overrideParams?.plot_number !== undefined ? overrideParams.plot_number : plotNumber).trim();
     const targetKhata = (overrideParams?.khata_number !== undefined ? overrideParams.khata_number : khataNumber).trim();
@@ -298,146 +842,20 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
         setIsOfficialCadastral(true);
         setEnteredArea(response.parcel.recorded_area_acres.toString());
 
-        // Parse coordinates [lon, lat] -> Leaflet [lat, lon]
-        const ring = response.parcel.geometry.coordinates[0];
-        const leafletCoords: [number, number][] = ring.map((pt) => [pt[1], pt[0]]);
-        
-        // Remove closing coordinate for internal coords array
-        const distinctCoords = leafletCoords.slice(0, -1);
-        setPolygonCoords(distinctCoords);
-
-        // Compute geodesic area using PostGIS/ellipsoidal calculation
-        const areaM2 = computeGeodesicPolygonArea(distinctCoords);
-        const acres = Number((areaM2 * 0.000247105).toFixed(2));
-        setCalculatedAreaAcres(acres);
-
-        // Render on map, add centroid marker, add vertex markers, and fitBounds
-        if (mapInstanceRef.current) {
-          const map = mapInstanceRef.current;
-
-          // Clear existing markers and previous drawn elements
-          markersRef.current.forEach((m) => map.removeLayer(m));
-          markersRef.current = [];
-
-          if (centroidMarkerRef.current) {
-            map.removeLayer(centroidMarkerRef.current);
-            centroidMarkerRef.current = null;
-          }
-
-          if (drawnPolygonRef.current) {
-            map.removeLayer(drawnPolygonRef.current);
-            drawnPolygonRef.current = null;
-          }
-
-          if (surroundingGroupRef.current) {
-            surroundingGroupRef.current.clearLayers();
-          }
-
-          // 1. Render Surrounding Cadastral Parcels with subtle dashed lines
-          if (response.surrounding_parcels && surroundingGroupRef.current) {
-            response.surrounding_parcels.forEach((surr) => {
-              const surrRing = surr.geometry.coordinates[0];
-              const surrCoords: [number, number][] = surrRing.map((pt) => [pt[1], pt[0]]);
-              const surrPoly = L.polygon(surrCoords, {
-                color: '#94A3B8',
-                weight: 1.5,
-                dashArray: '4, 4',
-                fillColor: '#64748B',
-                fillOpacity: 0.1,
-              });
-              surrPoly.bindTooltip(`Plot #${surr.plot_number} (${surr.recorded_area_acres} Ac)`, {
-                direction: 'center',
-                className: 'font-mono text-[10px]',
-              });
-              surroundingGroupRef.current?.addLayer(surrPoly);
-            });
-          }
-
-          // 2. Render Main Target Parcel in Bright Emerald Green
-          const targetPoly = L.polygon(leafletCoords, {
-            color: '#00E676',
-            fillColor: '#008C45',
-            fillOpacity: 0.35,
-            weight: 3,
-          }).addTo(map);
-
-          // 3. Add Centroid Marker at the polygon centroid
-          const centroidLatLng: [number, number] = response.parcel.centroid
-            ? [response.parcel.centroid[0], response.parcel.centroid[1]]
-            : [targetPoly.getBounds().getCenter().lat, targetPoly.getBounds().getCenter().lng];
-
-          const centroidIcon = L.divIcon({
-            className: 'custom-centroid-marker',
-            html: `<div style="
-              background: #008C45;
-              color: #FFFFFF;
-              border: 2px solid #FFFFFF;
-              border-radius: 50%;
-              width: 28px;
-              height: 28px;
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              box-shadow: 0 2px 6px rgba(0,0,0,0.4);
-              font-size: 13px;
-              line-height: 1;
-            ">📍</div>`,
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
-          });
-
-          const centroidMarker = L.marker(centroidLatLng as L.LatLngExpression, { icon: centroidIcon }).addTo(map);
-          centroidMarker.bindTooltip(`Plot #${response.parcel.plot_number} Centroid`, {
-            direction: 'top',
-            offset: [0, -12],
-            className: 'font-semibold text-xs',
-          });
-          centroidMarkerRef.current = centroidMarker;
-
-          // 4. Draw vertex circle markers on boundary corners
-          distinctCoords.forEach((pt, index) => {
-            const vMarker = L.circleMarker(pt, {
-              radius: 5,
-              color: '#008C45',
-              fillColor: '#FFFFFF',
-              fillOpacity: 1,
-              weight: 2,
-            }).addTo(map);
-            vMarker.bindTooltip(`Vertex ${index + 1}: [${pt[0].toFixed(5)}, ${pt[1].toFixed(5)}]`, {
-              direction: 'top',
-              className: 'font-mono text-[10px]',
-            });
-            markersRef.current.push(vMarker as any);
-          });
-
-          // 5. Detailed parcel popup with CRS and administrative identifiers
-          targetPoly.bindPopup(`
-            <div style="font-family: sans-serif; font-size: 12px; line-height: 1.5; color: #172B22; min-width: 220px;">
-              <div style="font-weight: bold; color: #008C45; font-size: 13px; margin-bottom: 4px; border-bottom: 1px solid #E2E8F0; padding-bottom: 4px;">
-                Plot #${response.parcel.plot_number} (Khata: ${response.parcel.khata_number})
-              </div>
-              <div><strong>District:</strong> ${response.parcel.district}</div>
-              <div><strong>Tahasil:</strong> ${response.parcel.tahasil}</div>
-              <div><strong>Revenue Mouza:</strong> ${response.parcel.mouza || response.parcel.village}</div>
-              <div><strong>Recorded Area:</strong> ${response.parcel.recorded_area_acres} Acres</div>
-              <div><strong>Calculated Geodesic Area:</strong> ${acres} Acres</div>
-              <div><strong>CRS:</strong> ${response.parcel.crs || 'EPSG:4326'}</div>
-              <div><strong>Source:</strong> ${response.parcel.source}</div>
-              <div style="margin-top: 6px; padding: 2px 6px; background: #E6F4EA; color: #137333; border-radius: 4px; font-weight: 600; display: inline-block;">
-                ✓ ${response.parcel.verification_status}
-              </div>
-            </div>
-          `);
-
-          drawnPolygonRef.current = targetPoly;
-
-          // 6. Zoom directly to parcel bounding box with comfortable padding
-          const [minLon, minLat, maxLon, maxLat] = response.parcel.bbox;
-          const bounds = L.latLngBounds([minLat, minLon], [maxLat, maxLon]);
-          map.fitBounds(bounds, { padding: [50, 50], maxZoom: 18 });
-
-          targetPoly.openPopup();
-        }
+        renderResolvedCadastralOnMap({
+          geometry: response.parcel.geometry,
+          plot_number: response.parcel.plot_number,
+          khata_number: response.parcel.khata_number,
+          district: response.parcel.district,
+          tahasil: response.parcel.tahasil,
+          mouza: response.parcel.mouza || response.parcel.village,
+          recorded_area_acres: response.parcel.recorded_area_acres,
+          source: response.parcel.source,
+          verification_status: response.parcel.verification_status,
+          centroid: response.parcel.centroid,
+          bbox: response.parcel.bbox,
+          surrounding_parcels: response.surrounding_parcels,
+        });
       } else if (response.multiple_matches) {
         setLookupStatus('multiple');
         setLookupMessage(response.message);
@@ -490,12 +908,31 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
     }
   };
 
-  // 3. Update Map Drawings during Manual Digitization
+  // Sync geodesic area from manual vertices into FIELD AREA unless user manually edited it
+  const syncPolygonMetrics = (coords: [number, number][]) => {
+    if (coords.length >= 3) {
+      const areaM2 = computeGeodesicPolygonArea(coords);
+      const acres = Number((areaM2 * 0.000247105).toFixed(2));
+      setCalculatedAreaAcres(acres);
+      if (!areaManuallyEditedRef.current) {
+        setEnteredArea(acres > 0 ? acres.toString() : '');
+      }
+    } else {
+      setCalculatedAreaAcres(0);
+      if (!areaManuallyEditedRef.current) {
+        setEnteredArea('');
+      }
+    }
+  };
+
+  // 3. Update Map Drawings during Manual Digitization (numbered draggable corner vertices 1, 2, 3, 4...)
   const updateMapDrawings = (coords: [number, number][], map: L.Map) => {
     setIsOfficialCadastral(false);
-    setCadastralSource('Farmer Digitized Boundary (Awaiting Official Cadastral Survey Verification)');
+    setOfficialRecordedArea(null);
+    setCadastralSource('Farmer GPS Demarcation (Awaiting Official Cadastral Survey Verification)');
+    polygonCoordsRef.current = coords;
 
-    // Clear old markers
+    // Clear old markers & centroid
     markersRef.current.forEach((m) => map.removeLayer(m));
     markersRef.current = [];
     if (centroidMarkerRef.current) {
@@ -503,20 +940,61 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
       centroidMarkerRef.current = null;
     }
 
-    // Draw vertex circle markers
+    // Draw numbered draggable corner markers (1, 2, 3, 4...)
     coords.forEach((coord, i) => {
-      const circle = L.circleMarker(coord, {
-        radius: 5,
-        color: '#ffffff',
-        fillColor: '#008C45',
-        fillOpacity: 1,
-        weight: 2,
+      const cornerIcon = L.divIcon({
+        className: 'custom-corner-vertex',
+        html: `<div style="
+          width: 22px;
+          height: 22px;
+          border-radius: 50%;
+          background: #008C45;
+          color: #FFFFFF;
+          border: 2px solid #FFFFFF;
+          box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 11px;
+          font-weight: 700;
+          cursor: grab;
+        ">${i + 1}</div>`,
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+      });
+
+      const cornerMarker = L.marker(coord, {
+        draggable: true,
+        icon: cornerIcon,
+        zIndexOffset: 500 + i,
       }).addTo(map);
-      circle.bindTooltip(`P${i + 1}`, { permanent: true, direction: 'top', className: 'font-mono text-[9px]' });
-      markersRef.current.push(circle as any);
+
+      cornerMarker.bindTooltip(`Corner ${i + 1} (drag to adjust)`, {
+        direction: 'top',
+        offset: [0, -10],
+        className: 'font-mono text-[10px]',
+      });
+
+      const handleVertexDrag = () => {
+        const pos = cornerMarker.getLatLng();
+        const updated = [...polygonCoordsRef.current];
+        updated[i] = [Number(pos.lat.toFixed(6)), Number(pos.lng.toFixed(6))];
+        polygonCoordsRef.current = updated;
+        setPolygonCoords(updated);
+
+        if (drawnPolygonRef.current && updated.length >= 3) {
+          drawnPolygonRef.current.setLatLngs(updated);
+        }
+        syncPolygonMetrics(updated);
+      };
+
+      cornerMarker.on('drag', handleVertexDrag);
+      cornerMarker.on('dragend', handleVertexDrag);
+      markersRef.current.push(cornerMarker);
     });
 
-    // Redraw polygon if >= 3 points
+    // Redraw closed polygon if >= 3 points
     if (drawnPolygonRef.current) {
       map.removeLayer(drawnPolygonRef.current);
       drawnPolygonRef.current = null;
@@ -524,23 +1002,15 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
 
     if (coords.length >= 3) {
       const poly = L.polygon(coords, {
-        color: '#00A86B',
-        fillColor: '#00E676',
-        fillOpacity: 0.35,
+        color: '#00E676',
+        fillColor: '#008C45',
+        fillOpacity: 0.32,
         weight: 3,
       }).addTo(map);
       drawnPolygonRef.current = poly;
-
-      // Geodesic area calculation using shoelace approximation
-      const areaM2 = computeGeodesicPolygonArea(coords);
-      const acres = Number((areaM2 * 0.000247105).toFixed(2));
-      setCalculatedAreaAcres(acres);
-      if (!enteredArea) {
-        setEnteredArea(acres.toString());
-      }
-    } else {
-      setCalculatedAreaAcres(0);
     }
+
+    syncPolygonMetrics(coords);
   };
 
   const computeGeodesicPolygonArea = (coords: [number, number][]): number => {
@@ -560,25 +1030,25 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
   };
 
   const handleResetDrawing = () => {
+    polygonCoordsRef.current = [];
     setPolygonCoords([]);
     setCalculatedAreaAcres(0);
+    setEnteredArea('');
+    areaManuallyEditedRef.current = false;
     setLookupStatus('idle');
     setLookupMessage(null);
+    setGpsBanner(null);
     setOfficialRecordedArea(null);
     setIsOfficialCadastral(false);
     if (mapInstanceRef.current) {
-      markersRef.current.forEach((m) => mapInstanceRef.current?.removeLayer(m));
-      markersRef.current = [];
-      if (centroidMarkerRef.current) {
-        mapInstanceRef.current.removeLayer(centroidMarkerRef.current);
-        centroidMarkerRef.current = null;
+      clearParcelOverlays(mapInstanceRef.current);
+      if (gpsMarkerRef.current) {
+        mapInstanceRef.current.removeLayer(gpsMarkerRef.current);
+        gpsMarkerRef.current = null;
       }
-      if (drawnPolygonRef.current) {
-        mapInstanceRef.current.removeLayer(drawnPolygonRef.current);
-        drawnPolygonRef.current = null;
-      }
-      if (surroundingGroupRef.current) {
-        surroundingGroupRef.current.clearLayers();
+      if (gpsAccuracyCircleRef.current) {
+        mapInstanceRef.current.removeLayer(gpsAccuracyCircleRef.current);
+        gpsAccuracyCircleRef.current = null;
       }
     }
   };
@@ -588,13 +1058,8 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
     e.preventDefault();
     setError(null);
 
-    if (!khataNumber.trim() || !plotNumber.trim()) {
-      setError('Please provide Bhulekh Khata and Plot numbers.');
-      return;
-    }
-
     if (polygonCoords.length < 3) {
-      setError('A valid boundary polygon requires at least 3 distinct boundary vertices. Please delineate on map or locate via cadastral lookup.');
+      setError('A valid boundary polygon requires at least 3 distinct boundary vertices. Tap 4 corners on the map or locate via My GPS.');
       return;
     }
 
@@ -615,8 +1080,8 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
     setSubmitting(true);
     try {
       await api.post('/api/farmer/parcels', {
-        khata_number: khataNumber.trim(),
-        plot_number: plotNumber.trim(),
+        khata_number: khataNumber.trim() || undefined,
+        plot_number: plotNumber.trim() || undefined,
         state,
         district,
         sub_district: subDistrict,
@@ -701,6 +1166,46 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
           </div>
         )}
 
+        {gpsBanner && gpsBanner.type !== 'matched' && (
+          <div
+            className={`mx-5 mt-3 p-3 rounded-xl border text-xs flex items-center justify-between gap-2 shrink-0 ${
+              gpsBanner.type === 'coarse' || gpsBanner.type === 'error'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-blue-50 border-blue-200 text-blue-900'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {gpsBanner.type === 'coarse' || gpsBanner.type === 'error' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+              ) : (
+                <Crosshair className="w-4 h-4 shrink-0 text-blue-600" />
+              )}
+              <div>
+                <span>{gpsBanner.text}</span>
+                {gpsBanner.coordsLabel && (
+                  <span
+                    className={`ml-2 font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                      gpsBanner.type === 'coarse'
+                        ? 'text-amber-800 bg-amber-100'
+                        : 'text-blue-700 bg-blue-100'
+                    }`}
+                  >
+                    {gpsBanner.coordsLabel}
+                  </span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGpsBanner(null)}
+              className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+              aria-label="Dismiss GPS notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-0 bg-white">
           
@@ -730,28 +1235,26 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[10px] font-mono uppercase font-semibold text-[#64746A] mb-1">
-                    BHULEKH KHATA NO. *
+                    BHULEKH KHATA NO. <span className="text-slate-400 font-normal">(OPTIONAL)</span>
                   </label>
                   <input
                     type="text"
-                    required
                     value={khataNumber}
                     onChange={(e) => setKhataNumber(e.target.value)}
-                    placeholder="e.g. 299/611"
+                    placeholder="e.g. 299/611 or auto GPS ID"
                     className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] bg-white text-[#172B22] placeholder:text-slate-400 text-xs font-medium focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all shadow-2xs"
                   />
                 </div>
 
                 <div>
                   <label className="block text-[10px] font-mono uppercase font-semibold text-[#64746A] mb-1">
-                    PLOT NO. (DAG) *
+                    PLOT NO. (DAG) <span className="text-slate-400 font-normal">(OPTIONAL)</span>
                   </label>
                   <input
                     type="text"
-                    required
                     value={plotNumber}
                     onChange={(e) => setPlotNumber(e.target.value)}
-                    placeholder="e.g. 640/2536"
+                    placeholder="e.g. 640/2536 or auto GPS ID"
                     className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] bg-white text-[#172B22] placeholder:text-slate-400 text-xs font-medium focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all shadow-2xs"
                   />
                 </div>
@@ -811,8 +1314,11 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
                     step="0.01"
                     required
                     value={enteredArea}
-                    onChange={(e) => setEnteredArea(e.target.value)}
-                    placeholder="e.g. 2.45"
+                    onChange={(e) => {
+                      areaManuallyEditedRef.current = e.target.value.trim() !== '';
+                      setEnteredArea(e.target.value);
+                    }}
+                    placeholder="Auto-calculated from map"
                     className="w-full px-3 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[#172B22] placeholder:text-slate-400 text-xs font-mono font-medium focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 transition-all shadow-2xs"
                   />
                 </div>
@@ -833,7 +1339,7 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
                 <div className="flex justify-between items-center">
                   <span>Boundary Vertices:</span>
                   <strong className={`font-semibold ${polygonCoords.length >= 3 ? 'text-[#008C45]' : 'text-amber-600'}`}>
-                    {polygonCoords.length} points {polygonCoords.length < 3 && '(Min 3 required)'}
+                    {polygonCoords.length} points selected {polygonCoords.length < 3 ? '(Min 3 required)' : polygonCoords.length === 4 ? '· Quadrilateral Ready' : ''}
                   </strong>
                 </div>
                 <div className="flex justify-between items-center">
@@ -877,18 +1383,23 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
                 <button
                   type="button"
                   onClick={handleLocateGPS}
-                  className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 flex items-center gap-1 text-[11px] cursor-pointer shadow-2xs"
-                  title="Pan map to current GPS location"
+                  disabled={gpsLoading}
+                  className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 flex items-center gap-1 text-[11px] disabled:opacity-60 cursor-pointer shadow-2xs"
+                  title="Acquire live GPS fix and run KYL-Odisha parcel lookup"
                 >
-                  <Crosshair className="w-3 h-3 text-blue-600" />
-                  <span>My GPS</span>
+                  {gpsLoading ? (
+                    <RefreshCw className="w-3 h-3 text-blue-600 animate-spin" />
+                  ) : (
+                    <Crosshair className="w-3 h-3 text-blue-600" />
+                  )}
+                  <span>{gpsLoading ? 'Locating...' : 'My GPS'}</span>
                 </button>
               </div>
 
               <button
                 type="submit"
-                disabled={submitting || polygonCoords.length < 3 || calculatedAreaAcres <= 0}
-                title={polygonCoords.length < 3 ? 'Place at least 3 points or resolve parcel via cadastral lookup' : ''}
+                disabled={submitting || polygonCoords.length < 3 || ((parseFloat(enteredArea) || calculatedAreaAcres) <= 0)}
+                title={polygonCoords.length < 3 ? 'Tap at least 3 corner points or resolve parcel via My GPS / lookup' : ''}
                 className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#008C45] to-[#006B36] hover:from-[#007a3c] hover:to-[#005c2e] text-white font-semibold flex items-center gap-1.5 shadow-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-all"
               >
                 {submitting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
@@ -901,29 +1412,71 @@ export const FieldRegistrationMapModal: React.FC<FieldRegistrationMapModalProps>
           <div className="lg:col-span-7 flex flex-col bg-slate-900 relative min-h-[380px] lg:min-h-full">
             <div ref={mapContainerRef} className="w-full h-full min-h-[420px]" />
             
-            {/* Top Floating Map Controls */}
-            <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 z-10 pointer-events-none">
-              
-              {/* Instruction Banner */}
-              <div className="p-2 px-3 rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-white text-[11px] font-mono flex items-center gap-2 pointer-events-auto shadow-md">
-                <Compass className="w-3.5 h-3.5 text-[#38ef7d] animate-spin-slow shrink-0" />
-                <span className="truncate">
-                  {isOfficialCadastral 
-                    ? `Cadastral Plot #${plotNumber} Resolved · WGS84`
-                    : 'Click satellite basemap to delineate boundary vertices (min 3)'}
-                </span>
+            {/* Top Floating Map Controls (left-14 clears Leaflet +/- zoom buttons) */}
+            <div className="absolute top-3 left-14 right-3 flex flex-col gap-2 z-[1000] pointer-events-none">
+              <div className="flex items-center justify-between gap-2">
+                {/* Instruction Banner */}
+                <div className="p-2 px-3 rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-white text-[11px] font-mono flex items-center gap-2 pointer-events-auto shadow-md min-w-0">
+                  <Compass className="w-3.5 h-3.5 text-[#38ef7d] animate-spin-slow shrink-0" />
+                  <span className="truncate">
+                    {isOfficialCadastral 
+                      ? `Cadastral Plot #${plotNumber} Resolved · WGS84`
+                      : polygonCoords.length >= 3
+                      ? `${polygonCoords.length} corners selected · Drag corners 1–${polygonCoords.length} to refine or Save to PostGIS`
+                      : 'Tap 4 corner points around your field on the satellite map (min 3)'}
+                  </span>
+                </div>
+
+                {/* Basemap Switcher */}
+                <button
+                  type="button"
+                  onClick={toggleBasemap}
+                  className="p-2 px-3 rounded-xl bg-white/90 hover:bg-white text-slate-800 text-[11px] font-semibold border border-slate-300 shadow-md flex items-center gap-1.5 cursor-pointer pointer-events-auto transition-all shrink-0"
+                  title="Toggle Satellite / Streets"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#008C45]" />
+                  <span className="capitalize">{activeBasemap === 'satellite' ? 'Streets' : 'Satellite'}</span>
+                </button>
               </div>
 
-              {/* Basemap Switcher */}
-              <button
-                type="button"
-                onClick={toggleBasemap}
-                className="p-2 px-3 rounded-xl bg-white/90 hover:bg-white text-slate-800 text-[11px] font-semibold border border-slate-300 shadow-md flex items-center gap-1.5 cursor-pointer pointer-events-auto transition-all"
-                title="Toggle Satellite / Streets"
-              >
-                <Layers className="w-3.5 h-3.5 text-[#008C45]" />
-                <span className="capitalize">{activeBasemap === 'satellite' ? 'Streets' : 'Satellite'}</span>
-              </button>
+              {/* Quick Place / Coordinate Pin Search (for laptops without hardware GPS) */}
+              <div className="relative max-w-xs pointer-events-auto">
+                <form onSubmit={handlePlaceSearch} className="flex items-center gap-1 bg-white/95 rounded-xl border border-slate-300 shadow-md px-2.5 py-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={placeQuery}
+                    onChange={(e) => setPlaceQuery(e.target.value)}
+                    placeholder="Jump pin: village/landmark or lat, lon"
+                    className="w-full bg-transparent text-[11px] text-[#172B22] placeholder:text-slate-400 focus:outline-none py-0.5"
+                  />
+                  <button
+                    type="submit"
+                    disabled={placeSearching}
+                    className="px-2 py-0.5 rounded-lg bg-[#008C45] hover:bg-[#007338] text-white text-[10px] font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {placeSearching ? '...' : 'Go'}
+                  </button>
+                </form>
+                {placeResults.length > 0 && (
+                  <div className="mt-1 rounded-xl bg-white border border-slate-200 shadow-lg max-h-40 overflow-y-auto divide-y divide-slate-100">
+                    {placeResults.map((item, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          setPlaceResults([]);
+                          setPlaceQuery(item.display_name.split(',')[0]);
+                          dropAndLookupPin(item.lat, item.lon, undefined, 18);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 text-[11px] text-slate-700 hover:bg-emerald-50 hover:text-[#008C45] cursor-pointer truncate"
+                      >
+                        {item.display_name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Bottom Floating Legend */}

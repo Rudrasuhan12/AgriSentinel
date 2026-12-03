@@ -68,3 +68,27 @@ class CadastralHierarchyResponse(BaseModel):
     state: str
     districts: List[DistrictItem]
 
+
+class GpsCadastralLookupResponse(BaseModel):
+    matched: bool
+    snapped: bool = False
+    source: str  # "postgis_cadastral" | "reverse_geocode"
+    state: Optional[str] = "Odisha"
+    district: Optional[str] = None
+    tahasil: Optional[str] = None
+    mouza: Optional[str] = None
+    khata_no: Optional[str] = None
+    plot_no: Optional[str] = None
+    owner_name: Optional[str] = None
+    kisam: Optional[str] = None
+    crop_variety: Optional[str] = None
+    area_acres: Optional[float] = None
+    calculated_area_acres: Optional[float] = None
+    boundary_geojson: Optional[Dict[str, Any]] = None
+    surrounding_parcels: List[SurroundingParcelItem] = []
+    centroid: Optional[List[float]] = None
+    bbox: Optional[List[float]] = None
+    verification_status: Optional[str] = None
+    source_reference: Optional[str] = None
+    message: Optional[str] = None
+

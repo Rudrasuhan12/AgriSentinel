@@ -70,7 +70,7 @@ class FarmerParcel(Base):
 
     # Relationships
     farmer: Mapped[User] = relationship("User", back_populates="parcels")
-    observations: Mapped[List[SatelliteObservation]] = relationship("SatelliteObservation", back_populates="parcel", cascade="all, delete-orphan")
-    surveys: Mapped[List[UAVSurvey]] = relationship("UAVSurvey", back_populates="parcel", cascade="all, delete-orphan")
-    certificates: Mapped[List[YieldCertificate]] = relationship("YieldCertificate", back_populates="parcel")
+    observations: Mapped[List[SatelliteObservation]] = relationship("SatelliteObservation", back_populates="parcel", cascade="all, delete-orphan", passive_deletes=True)
+    surveys: Mapped[List[UAVSurvey]] = relationship("UAVSurvey", back_populates="parcel", cascade="all, delete-orphan", passive_deletes=True)
+    certificates: Mapped[List[YieldCertificate]] = relationship("YieldCertificate", back_populates="parcel", cascade="all, delete-orphan", passive_deletes=True)
 

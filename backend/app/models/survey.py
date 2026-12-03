@@ -15,8 +15,11 @@ if TYPE_CHECKING:
 
 class FlightStatus(str, enum.Enum):
     SCHEDULED = "SCHEDULED"
+    IMAGES_UPLOADED = "IMAGES_UPLOADED"
+    PROCESSING = "PROCESSING"
     IN_PROGRESS = "IN_PROGRESS"
     COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
     CANCELLED = "CANCELLED"
 
 
@@ -53,6 +56,7 @@ class UAVSurvey(Base):
     pilot_in_command: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
     drone_model: Mapped[str] = mapped_column(String(100), default="AgriSentinel Survey UAV X-4")
     orthomosaic_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    job_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -60,7 +64,7 @@ class UAVSurvey(Base):
 
     # Relationships
     parcel: Mapped[FarmerParcel] = relationship("FarmerParcel", back_populates="surveys")
-    reconstruction: Mapped[Optional[HeapReconstruction]] = relationship("HeapReconstruction", back_populates="survey", uselist=False)
+    reconstruction: Mapped[Optional[HeapReconstruction]] = relationship("HeapReconstruction", back_populates="survey", uselist=False, cascade="all, delete-orphan", passive_deletes=True)
     images: Mapped[list[SurveyImage]] = relationship("SurveyImage", back_populates="survey", cascade="all, delete-orphan")
 
 

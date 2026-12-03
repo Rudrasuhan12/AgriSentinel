@@ -39,6 +39,7 @@ async def list_heap_scans(
         results.append({
             "id": str(s.id),
             "survey_id": str(s.survey_id),
+            "parcel_id": str(s.parcel_id or (s.survey.parcel_id if s.survey else "")) or None,
             "survey_code": s.survey.survey_code if s.survey else "SRV-UNKNOWN",
             "parcel_code": s.survey.parcel.parcel_code if (s.survey and s.survey.parcel) else "PARCEL-UNKNOWN",
             "job_status": s.job_status,
@@ -83,6 +84,7 @@ async def get_heap_scan(
     return {
         "id": str(scan.id),
         "survey_id": str(scan.survey_id),
+        "parcel_id": str(scan.parcel_id or (scan.survey.parcel_id if scan.survey else "")) or None,
         "survey_code": scan.survey.survey_code if scan.survey else "SRV-UNKNOWN",
         "parcel_code": scan.survey.parcel.parcel_code if (scan.survey and scan.survey.parcel) else "PARCEL-UNKNOWN",
         "job_status": scan.job_status,

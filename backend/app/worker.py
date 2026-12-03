@@ -22,8 +22,12 @@ from sqlalchemy.orm import selectinload
 
 from app.database import AsyncSessionLocal
 from app.models.reconstruction import HeapReconstruction, ReconstructionJobStatus
-from app.models.survey import UAVSurvey, SurveyImage
+from app.models.survey import UAVSurvey, SurveyImage, FlightStatus
 from app.core.photogrammetry.reconstruction_runner import run_reconstruction_job_async
+from app.services.report_automation import (
+    finalize_reconstruction_and_generate_report,
+    sync_survey_status_on_failure,
+)
 from app.services.storage_service import storage_service
 from app.config import settings
 
@@ -64,6 +68,7 @@ async def process_reconstruction_job(recon_id: uuid.UUID) -> bool:
         if len(images) < 2:
             record.job_status = ReconstructionJobStatus.FAILED
             record.error_message = f"Survey {survey_id} has fewer than 2 valid images ({len(images)} found)."
+            await sync_survey_status_on_failure(session, record)
             await session.commit()
             logger.error("Job %s failed: insufficient survey images.", recon_id)
             return False
@@ -106,6 +111,7 @@ async def process_reconstruction_job(recon_id: uuid.UUID) -> bool:
         if len(local_image_paths) < 2:
             record.job_status = ReconstructionJobStatus.FAILED
             record.error_message = f"Failed to acquire at least 2 local images for processing."
+            await sync_survey_status_on_failure(session, record)
             await session.commit()
             return False
 
@@ -126,6 +132,18 @@ async def process_reconstruction_job(recon_id: uuid.UUID) -> bool:
         scale_marker_size_m=params.get("scale_marker_size_m"),
         scale_dictionary_name=params.get("scale_dictionary_name", "DICT_APRILTAG_36h11")
     )
+
+    # Closed-loop post-completion check in worker: update UAVSurvey status & auto-generate FieldReport + Notification
+    async with AsyncSessionLocal() as session:
+        res_done = await session.execute(select(HeapReconstruction).where(HeapReconstruction.id == recon_id))
+        done_record = res_done.scalar_one_or_none()
+        if done_record:
+            if done_record.job_status == ReconstructionJobStatus.FAILED:
+                await sync_survey_status_on_failure(session, done_record)
+            else:
+                await finalize_reconstruction_and_generate_report(session, done_record)
+            await session.commit()
+
     logger.info("Photogrammetry pipeline execution finished for job %s.", recon_id)
     return True
 

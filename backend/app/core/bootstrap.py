@@ -5,6 +5,7 @@ from app.database import AsyncSessionLocal, engine, Base
 from app.models.user import User, UserRole, AccountStatus
 from app.models.farmer_profile import FarmerProfile
 from app.models.official_request import OfficialAccessRequest, ApprovalStatus
+from app.models.report import FieldReport  # noqa: F401
 from app.core.security import hash_password
 from app.core.seed_personas import seed_all_personas
 from app.core.seed_cadastral_data import init_and_seed_cadastral
@@ -80,14 +81,55 @@ async def init_db_tables():
             except Exception as e:
                 print(f"[BOOTSTRAP] Reconstruction migration notice: {e}")
 
+        # KYL-Odisha Cadastral Parcel MultiPolygon & metadata schema migration
+        cadastral_migrations = [
+            "ALTER TABLE cadastral_parcels ADD COLUMN IF NOT EXISTS state VARCHAR(100) DEFAULT 'Odisha';",
+            "ALTER TABLE cadastral_parcels ADD COLUMN IF NOT EXISTS owner_name VARCHAR(200);",
+            "ALTER TABLE cadastral_parcels ADD COLUMN IF NOT EXISTS kisam VARCHAR(100);",
+            "ALTER TABLE cadastral_parcels ADD COLUMN IF NOT EXISTS crop_variety VARCHAR(150);",
+            "ALTER TABLE cadastral_parcels ALTER COLUMN geom TYPE geometry(MultiPolygon, 4326) USING ST_Multi(geom);",
+            "CREATE INDEX IF NOT EXISTS idx_cadastral_parcels_geom ON cadastral_parcels USING GIST (geom);",
+        ]
+        for cad_sql in cadastral_migrations:
+            try:
+                await conn.execute(text(cad_sql))
+            except Exception as e:
+                print(f"[BOOTSTRAP] Cadastral migration notice: {e}")
+
+        # Closed-loop Parcel -> Notification -> Survey -> Job -> FieldReport migrations
+        for n_val in ['SCHEDULE_SURVEY', 'REPORT_READY']:
+            try:
+                await conn.execute(text(f"ALTER TYPE farmer_notification_type_enum ADD VALUE IF NOT EXISTS '{n_val}';"))
+            except Exception:
+                pass
+        for s_val in ['IMAGES_UPLOADED', 'PROCESSING', 'FAILED']:
+            try:
+                await conn.execute(text(f"ALTER TYPE flight_status_enum ADD VALUE IF NOT EXISTS '{s_val}';"))
+            except Exception:
+                pass
+
+        closed_loop_migrations = [
+            "ALTER TABLE farmer_notifications ADD COLUMN IF NOT EXISTS parcel_id UUID REFERENCES farmer_parcels(id) ON DELETE CASCADE;",
+            "ALTER TABLE farmer_notifications ADD COLUMN IF NOT EXISTS survey_id UUID REFERENCES uav_surveys(id) ON DELETE SET NULL;",
+            "ALTER TABLE farmer_notifications ADD COLUMN IF NOT EXISTS job_id UUID REFERENCES heap_reconstructions(id) ON DELETE SET NULL;",
+            "ALTER TABLE farmer_notifications ADD COLUMN IF NOT EXISTS action_url VARCHAR(500);",
+            "CREATE INDEX IF NOT EXISTS ix_farmer_notifications_parcel_id ON farmer_notifications(parcel_id);",
+            "ALTER TABLE uav_surveys ADD COLUMN IF NOT EXISTS job_id UUID;",
+            "CREATE INDEX IF NOT EXISTS ix_uav_surveys_job_id ON uav_surveys(job_id);",
+            "ALTER TABLE heap_reconstructions ADD COLUMN IF NOT EXISTS parcel_id UUID REFERENCES farmer_parcels(id) ON DELETE CASCADE;",
+            "CREATE INDEX IF NOT EXISTS ix_heap_reconstructions_parcel_id ON heap_reconstructions(parcel_id);",
+            "UPDATE heap_reconstructions hr SET parcel_id = us.parcel_id FROM uav_surveys us WHERE hr.survey_id = us.id AND hr.parcel_id IS NULL;",
+        ]
+        for cl_sql in closed_loop_migrations:
+            try:
+                await conn.execute(text(cl_sql))
+            except Exception as e:
+                print(f"[BOOTSTRAP] Closed-loop migration notice: {e}")
+
 
 async def bootstrap_initial_admin(db: AsyncSession | None = None) -> bool:
-    """Bootstrap initial admin user, demo personas, and cadastral datasets."""
+    """Bootstrap initial admin user and demo personas (cadastral parcels remain dynamic)."""
     await seed_all_personas()
-    try:
-        await init_and_seed_cadastral()
-    except Exception as e:
-        print(f"[BOOTSTRAP] Cadastral seed notice: {e}")
     return True
 
 

@@ -85,13 +85,8 @@ export const AdministrativeHierarchySelector: React.FC<AdministrativeHierarchySe
         setLoadingTahasils(true);
         const data = await api.get<TahasilItem[]>(`/api/administrative/tahasils?district=${encodeURIComponent(selectedDistrict)}`);
         setTahasils(data);
-        if (data.length > 0) {
-          const match = data.find((t) => t.tahasil_name.toLowerCase() === selectedTahasil.toLowerCase());
-          if (!match) {
-            onTahasilChange(data[0].tahasil_name);
-          }
-        } else {
-          onTahasilChange('');
+        if (data.length > 0 && !selectedTahasil) {
+          onTahasilChange(data[0].tahasil_name);
         }
       } catch (err) {
         console.error('[GIS] Failed to load tahasils:', err);
@@ -117,13 +112,8 @@ export const AdministrativeHierarchySelector: React.FC<AdministrativeHierarchySe
         }`;
         const data = await api.get<VillageItem[]>(url);
         setVillages(data);
-        if (data.length > 0) {
-          const match = data.find((v) => v.village_name.toLowerCase() === selectedVillage.toLowerCase());
-          if (!match && !villageSearch) {
-            onVillageChange(data[0].village_name);
-          }
-        } else if (!villageSearch) {
-          onVillageChange('');
+        if (data.length > 0 && !selectedVillage && !villageSearch) {
+          onVillageChange(data[0].village_name);
         }
       } catch (err) {
         console.error('[GIS] Failed to load villages:', err);
@@ -136,17 +126,26 @@ export const AdministrativeHierarchySelector: React.FC<AdministrativeHierarchySe
 
   const handleDistrictSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newDist = e.target.value;
+    setVillageSearch('');
     onDistrictChange(newDist);
+    onTahasilChange('');
+    onVillageChange('');
   };
 
   const handleTahasilSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const newTahasil = e.target.value;
+    setVillageSearch('');
     onTahasilChange(newTahasil);
+    onVillageChange('');
   };
 
   const handleVillageSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
     onVillageChange(e.target.value);
   };
+
+  const hasSelectedDistrict = !selectedDistrict || districts.some((d) => d.district_name.toLowerCase() === selectedDistrict.toLowerCase());
+  const hasSelectedTahasil = !selectedTahasil || tahasils.some((t) => t.tahasil_name.toLowerCase() === selectedTahasil.toLowerCase());
+  const hasSelectedVillage = !selectedVillage || villages.some((v) => v.village_name.toLowerCase() === selectedVillage.toLowerCase());
 
   return (
     <div className="space-y-3 p-3.5 rounded-xl bg-[#F7F9F8] border border-[#E2E9E4]">
@@ -173,6 +172,9 @@ export const AdministrativeHierarchySelector: React.FC<AdministrativeHierarchySe
               disabled={disabled || loadingDistricts}
               className="w-full px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[#172B22] text-xs font-medium focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 cursor-pointer disabled:opacity-50 shadow-2xs"
             >
+              {!hasSelectedDistrict && selectedDistrict && (
+                <option value={selectedDistrict}>{selectedDistrict} (GPS)</option>
+              )}
               {districts.map((d) => (
                 <option key={d.id} value={d.district_name}>
                   {d.district_name} [LGD: {d.lgd_code}]
@@ -194,9 +196,12 @@ export const AdministrativeHierarchySelector: React.FC<AdministrativeHierarchySe
             <select
               value={selectedTahasil}
               onChange={handleTahasilSelect}
-              disabled={disabled || loadingTahasils || tahasils.length === 0}
+              disabled={disabled || loadingTahasils || (tahasils.length === 0 && !selectedTahasil)}
               className="w-full px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[#172B22] text-xs font-medium focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 cursor-pointer disabled:opacity-50 shadow-2xs"
             >
+              {!hasSelectedTahasil && selectedTahasil && (
+                <option value={selectedTahasil}>{selectedTahasil} (GPS)</option>
+              )}
               {tahasils.map((t) => (
                 <option key={t.id} value={t.tahasil_name}>
                   {t.tahasil_name}
@@ -218,9 +223,12 @@ export const AdministrativeHierarchySelector: React.FC<AdministrativeHierarchySe
             <select
               value={selectedVillage}
               onChange={handleVillageSelect}
-              disabled={disabled || loadingVillages || villages.length === 0}
+              disabled={disabled || loadingVillages || (villages.length === 0 && !selectedVillage)}
               className="w-full px-2.5 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-[#172B22] text-xs font-medium focus:outline-none focus:border-[#008C45] focus:ring-2 focus:ring-[#008C45]/15 cursor-pointer disabled:opacity-50 shadow-2xs"
             >
+              {!hasSelectedVillage && selectedVillage && (
+                <option value={selectedVillage}>{selectedVillage} (GPS)</option>
+              )}
               {villages.map((v) => (
                 <option key={v.id} value={v.village_name}>
                   {v.village_name} {v.mouza_code ? `(${v.mouza_code})` : ''}

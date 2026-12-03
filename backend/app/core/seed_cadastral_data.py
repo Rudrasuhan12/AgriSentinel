@@ -289,24 +289,25 @@ async def init_and_seed_cadastral():
                 "coordinates": [item["coordinates"]]
             }
 
-            # Insert with PostGIS geometry
+            # Insert with PostGIS MultiPolygon geometry
             await session.execute(
                 text("""
                     INSERT INTO cadastral_parcels (
-                        id, state_code, district_name, district_code, 
+                        id, state, state_code, district_name, district_code, 
                         tahasil_name, tahasil_code, village_name, village_code, 
-                        khata_number, plot_number, recorded_area_acres, 
+                        khata_number, plot_number, owner_name, kisam, recorded_area_acres, 
                         geom, geojson_geometry, source, source_reference, 
                         verification_status, created_at, updated_at
                     ) VALUES (
-                        gen_random_uuid(), :state_code, :district_name, :district_code,
+                        gen_random_uuid(), :state, :state_code, :district_name, :district_code,
                         :tahasil_name, :tahasil_code, :village_name, :village_code,
-                        :khata_number, :plot_number, :recorded_area_acres,
-                        ST_GeomFromText(:wkt, 4326), CAST(:geojson AS jsonb), :source, :source_ref,
+                        :khata_number, :plot_number, :owner_name, :kisam, :recorded_area_acres,
+                        ST_Multi(ST_GeomFromText(:wkt, 4326)), CAST(:geojson AS jsonb), :source, :source_ref,
                         :status, NOW(), NOW()
                     )
                 """),
                 {
+                    "state": "Odisha",
                     "state_code": item["state_code"],
                     "district_name": item["district_name"],
                     "district_code": item["district_code"],
@@ -316,6 +317,8 @@ async def init_and_seed_cadastral():
                     "village_code": item["village_code"],
                     "khata_number": item["khata_number"],
                     "plot_number": item["plot_number"],
+                    "owner_name": item.get("owner_name"),
+                    "kisam": item.get("kisam"),
                     "recorded_area_acres": item["recorded_area_acres"],
                     "wkt": wkt,
                     "geojson": str(geojson_geom).replace("'", '"'),

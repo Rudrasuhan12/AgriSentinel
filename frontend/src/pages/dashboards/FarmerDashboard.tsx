@@ -41,9 +41,11 @@ import {
   Loader2,
   Camera,
   Image as ImageIcon,
-  ExternalLink
+  ExternalLink,
+  Printer,
+  Trash2
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { InteractiveGISParcelMap } from '../../components/gis/InteractiveGISParcelMap';
 import { FieldRegistrationMapModal } from '../../components/gis/FieldRegistrationMapModal';
 import { FarmerParcelGISViewer } from '../../components/gis/FarmerParcelGISViewer';
@@ -102,6 +104,8 @@ interface DashboardSummary {
 
 export const FarmerDashboard: React.FC = () => {
   const { user, logout } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<SidebarTab>('dashboard');
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
@@ -110,27 +114,67 @@ export const FarmerDashboard: React.FC = () => {
   const [showAddParcelModal, setShowAddParcelModal] = useState(false);
   const [showProtocolModal, setShowProtocolModal] = useState(false);
   const [selectedGISParcelId, setSelectedGISParcelId] = useState<string | null>(null);
+  const [selectedSurveyParcelId, setSelectedSurveyParcelId] = useState<string>('');
+  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [printableReport, setPrintableReport] = useState<any | null>(null);
+  const [parcelToDelete, setParcelToDelete] = useState<ParcelItem | null>(null);
+  const [isDeletingParcel, setIsDeletingParcel] = useState(false);
 
-  // Sync with URL query parameter for page refreshes
+  const handleConfirmDeleteParcel = async () => {
+    if (!parcelToDelete) return;
+    try {
+      setIsDeletingParcel(true);
+      await api.delete(`/api/farmer/parcels/${parcelToDelete.id}`);
+      const deletedId = parcelToDelete.id;
+      setParcelToDelete(null);
+      if (selectedSurveyParcelId === deletedId) setSelectedSurveyParcelId('');
+      if (selectedGISParcelId === deletedId) setSelectedGISParcelId(null);
+      await Promise.all([
+        fetchSummary(),
+        fetchNotifications(),
+        fetchReports(),
+        fetchTabDetails('surveys'),
+        fetchTabDetails('reconstructions'),
+      ]);
+    } catch (err: any) {
+      alert(`Could not delete parcel: ${err.message || 'Unknown error'}`);
+    } finally {
+      setIsDeletingParcel(false);
+    }
+  };
+
+  // Sync active tab and parcel/report query parameters with browser route
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(location.search);
     const pId = params.get('parcelId');
-    if (pId) {
+    const rId = params.get('reportId');
+    const path = location.pathname.toLowerCase();
+
+    if (path.startsWith('/uav-surveys')) {
+      setActiveTab('surveys');
+      if (pId) setSelectedSurveyParcelId(pId);
+    } else if (path.startsWith('/reports')) {
+      setActiveTab('certificates');
+      if (rId) setSelectedReportId(rId);
+    } else if (path.startsWith('/notifications')) {
+      setActiveTab('notifications');
+    } else if (path.startsWith('/yield-estimates')) {
+      setActiveTab('reconstructions');
+    } else if (pId) {
       setSelectedGISParcelId(pId);
       setActiveTab('parcels');
     }
-  }, []);
+  }, [location.pathname, location.search]);
 
   const openGISViewer = (parcelId: string) => {
     setSelectedGISParcelId(parcelId);
     setActiveTab('parcels');
-    const newUrl = `${window.location.pathname}?parcelId=${parcelId}`;
-    window.history.pushState({ parcelId }, '', newUrl);
+    navigate(`/farmer/dashboard?parcelId=${parcelId}`);
   };
 
   const closeGISViewer = () => {
     setSelectedGISParcelId(null);
-    window.history.replaceState({}, '', window.location.pathname);
+    navigate('/farmer/dashboard', { replace: true });
   };
 
   // Live Backend Data States
@@ -138,8 +182,10 @@ export const FarmerDashboard: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState<number>(0);
   const [surveys, setSurveys] = useState<any[]>([]);
   const [reconstructions, setReconstructions] = useState<any[]>([]);
+  const [reports, setReports] = useState<any[]>([]);
   const [certificates, setCertificates] = useState<any[]>([]);
   const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
   const [supportContacts, setSupportContacts] = useState<any[]>([]);
@@ -176,21 +222,82 @@ export const FarmerDashboard: React.FC = () => {
     }
   };
 
-  const handleScheduleNewSurvey = async () => {
+  const handleScheduleNewSurvey = async (explicitParcelId?: string) => {
     try {
       setIsSchedulingSurvey(true);
-      const parcelId = summary?.parcels?.[0]?.id || (surveys[0] ? surveys[0].parcel_id : null);
+      const parcelId =
+        explicitParcelId ||
+        selectedSurveyParcelId ||
+        summary?.parcels?.[0]?.id ||
+        (surveys[0] ? surveys[0].parcel_id : null);
       if (!parcelId) {
         alert("Please ensure at least one parcel is registered first.");
         return;
       }
-      const res = await api.post(`/api/surveys?parcel_id=${parcelId}`, {});
-      alert(`New survey mission ${res.survey_code} scheduled successfully!`);
-      await fetchTabDetails('surveys');
+      const res = await api.post('/api/surveys', { parcel_id: parcelId });
+      setSelectedSurveyId(res.id);
+      setSelectedSurveyParcelId(parcelId);
+      await Promise.all([fetchTabDetails('surveys'), fetchNotifications()]);
     } catch (err: any) {
       alert(`Could not schedule survey: ${err.message}`);
     } finally {
       setIsSchedulingSurvey(false);
+    }
+  };
+
+  const fetchNotifications = async () => {
+    try {
+      const res = await api.get<{ unread_count: number; notifications: any[] }>('/api/notifications');
+      setNotifications(res.notifications || []);
+      setUnreadNotifications(res.unread_count || 0);
+    } catch {
+      try {
+        const legacy = await api.get<any[]>('/api/farmer/notifications');
+        setNotifications(legacy || []);
+        setUnreadNotifications((legacy || []).filter((n) => !n.is_read).length);
+      } catch {
+        // non-fatal
+      }
+    }
+  };
+
+  const fetchReports = async () => {
+    try {
+      const data = await api.get<any[]>('/api/reports');
+      setReports(data || []);
+    } catch {
+      // non-fatal
+    }
+  };
+
+  const handleNotificationClick = async (n: any) => {
+    try {
+      if (!n.is_read) {
+        const res = await api.patch<{ unread_count: number; notification: any }>(
+          `/api/notifications/${n.id}/read`
+        );
+        setUnreadNotifications(res.unread_count);
+        setNotifications((prev) =>
+          prev.map((item) => (item.id === n.id ? { ...item, is_read: true } : item))
+        );
+      }
+    } catch (err) {
+      console.warn('Could not mark notification read:', err);
+    }
+    if (n.action_url) {
+      navigate(n.action_url);
+    } else if (n.parcel_id) {
+      navigate(`/uav-surveys?parcelId=${n.parcel_id}`);
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    try {
+      await api.post('/api/notifications/mark-all-read');
+      setUnreadNotifications(0);
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    } catch (err) {
+      console.warn('Failed to mark all notifications read:', err);
     }
   };
 
@@ -208,6 +315,11 @@ export const FarmerDashboard: React.FC = () => {
       setError(null);
       const data = await api.get<DashboardSummary>('/api/farmer/dashboard-summary');
       setSummary(data);
+      if (data?.parcels?.length && !selectedSurveyParcelId) {
+        const urlPId = new URLSearchParams(window.location.search).get('parcelId');
+        setSelectedSurveyParcelId(urlPId || data.parcels[0].id);
+      }
+      await Promise.all([fetchNotifications(), fetchReports()]);
     } catch (err: any) {
       setError(err.message || 'Failed to fetch farmer dashboard data from server.');
     } finally {
@@ -218,8 +330,7 @@ export const FarmerDashboard: React.FC = () => {
   const fetchTabDetails = async (tab: SidebarTab) => {
     try {
       if (tab === 'notifications') {
-        const data = await api.get('/api/farmer/notifications');
-        setNotifications(data);
+        await fetchNotifications();
       } else if (tab === 'surveys') {
         try {
           const data = await api.get('/api/surveys');
@@ -229,6 +340,7 @@ export const FarmerDashboard: React.FC = () => {
           setSurveys(data);
         }
       } else if (tab === 'reconstructions') {
+        await fetchReports();
         try {
           const data = await api.get('/api/heap-scans');
           setReconstructions(data && data.length > 0 ? data : await api.get('/api/farmer/reconstructions'));
@@ -237,6 +349,7 @@ export const FarmerDashboard: React.FC = () => {
           setReconstructions(data);
         }
       } else if (tab === 'certificates') {
+        await fetchReports();
         try {
           const data = await api.get('/api/yield-estimates');
           setCertificates(data && data.length > 0 ? data : await api.get('/api/farmer/certificates'));
@@ -257,18 +370,33 @@ export const FarmerDashboard: React.FC = () => {
     }
   };
 
-  const triggerPhotogrammetry = async () => {
+  const triggerPhotogrammetry = async (explicitSurveyId?: string, explicitParcelId?: string) => {
     try {
       setIsReconstructing(true);
       setReconMessage({ text: 'Resolving active UAV survey mission...', type: 'success' });
       
-      // 1. Resolve an active survey ID (check state, then backend, then create from parcel)
-      let srvId = surveys.length > 0 ? surveys[0].id : null;
+      // 1. Resolve target survey ID and parcel ID
+      let targetParcelId = explicitParcelId || selectedSurveyParcelId || summary?.parcels?.[0]?.id || null;
+      let srvId = explicitSurveyId || null;
+
+      if (!srvId) {
+        const matchingSurvey = targetParcelId
+          ? surveys.find((s) => s.parcel_id === targetParcelId)
+          : surveys[0];
+        if (matchingSurvey) {
+          srvId = matchingSurvey.id;
+          targetParcelId = matchingSurvey.parcel_id;
+        }
+      }
+
       if (!srvId) {
         try {
-          const existingSurveys = await api.get<any[]>('/api/surveys');
+          const existingSurveys = await api.get<any[]>(
+            targetParcelId ? `/api/surveys?parcel_id=${targetParcelId}` : '/api/surveys'
+          );
           if (existingSurveys && existingSurveys.length > 0) {
             srvId = existingSurveys[0].id;
+            targetParcelId = existingSurveys[0].parcel_id;
             setSurveys(existingSurveys);
           }
         } catch {
@@ -277,20 +405,19 @@ export const FarmerDashboard: React.FC = () => {
       }
 
       if (!srvId) {
-        let parcelId = summary?.parcels && summary.parcels.length > 0 ? summary.parcels[0].id : null;
-        if (!parcelId) {
+        if (!targetParcelId) {
           try {
             const fields = await api.get<any[]>('/api/fields');
             if (fields && fields.length > 0) {
-              parcelId = fields[0].id;
+              targetParcelId = fields[0].id;
             }
           } catch {
             // continue
           }
         }
 
-        if (parcelId) {
-          const newSurvey = await api.post<any>(`/api/surveys?parcel_id=${parcelId}`);
+        if (targetParcelId) {
+          const newSurvey = await api.post<any>('/api/surveys', { parcel_id: targetParcelId });
           srvId = newSurvey.id;
         }
       }
@@ -304,6 +431,7 @@ export const FarmerDashboard: React.FC = () => {
       // 2. Dispatch genuine async reconstruction job (Stages 2, 3 & 4)
       const formData = new FormData();
       formData.append('survey_id', srvId);
+      if (targetParcelId) formData.append('parcel_id', targetParcelId);
       formData.append('scale_marker_id_a', scaleMarkerA);
       formData.append('scale_marker_id_b', scaleMarkerB);
       formData.append('scale_target_distance_m', scaleTargetDist);
@@ -315,6 +443,8 @@ export const FarmerDashboard: React.FC = () => {
       );
 
       const reconId = startRes.reconstruction_id;
+      setActiveTab('reconstructions');
+      await Promise.all([fetchNotifications(), fetchTabDetails('surveys')]);
       setReconMessage({
         text: `Reconstruction job started (${reconId.slice(0, 8)}). Initializing PyCOLMAP SfM...`,
         type: 'success'
@@ -356,26 +486,40 @@ export const FarmerDashboard: React.FC = () => {
             });
           } else if (jobState === 'COMPLETED_SCALED' || jobState === 'COMPLETED_VERIFIED') {
             setReconMessage({
-              text: `Reconstruction complete & scale validated! Dense points: ${status.counts?.dense_points?.toLocaleString() || 0}. Select ROI to compute verified volume.`,
+              text: `Reconstruction complete & scale validated! Dense points: ${status.counts?.dense_points?.toLocaleString() || 0}. Volumetric yield report ready.`,
               type: 'success'
             });
-            await fetchTabDetails('reconstructions');
-            await fetchSummary();
+            await Promise.all([
+              fetchTabDetails('reconstructions'),
+              fetchTabDetails('surveys'),
+              fetchReports(),
+              fetchNotifications(),
+              fetchSummary(),
+            ]);
             return;
           } else if (jobState === 'COMPLETED_UNSCALED') {
             setReconMessage({
               text: `Reconstruction complete (Unscaled). Calibrate scale or select ROI boundary.`,
               type: 'success'
             });
-            await fetchTabDetails('reconstructions');
-            await fetchSummary();
+            await Promise.all([
+              fetchTabDetails('reconstructions'),
+              fetchTabDetails('surveys'),
+              fetchReports(),
+              fetchNotifications(),
+              fetchSummary(),
+            ]);
             return;
           } else if (jobState === 'FAILED') {
             setReconMessage({
               text: `Photogrammetry reconstruction failed: ${status.error_message || 'Unknown error'}`,
               type: 'error'
             });
-            await fetchTabDetails('reconstructions');
+            await Promise.all([
+              fetchTabDetails('reconstructions'),
+              fetchTabDetails('surveys'),
+              fetchNotifications(),
+            ]);
             return;
           }
         } catch (pollErr: any) {
@@ -460,9 +604,9 @@ export const FarmerDashboard: React.FC = () => {
     { id: 'parcels', label: 'My Parcels', icon: Box, badge: summary ? summary.parcels_count.toString() : undefined },
     { id: 'reconstructions', label: 'Yield Estimates', icon: TrendingUp },
     { id: 'surveys', label: 'UAV Surveys', icon: Radio },
-    { id: 'certificates', label: 'Reports & Certificates', icon: Award },
+    { id: 'certificates', label: 'Reports & Certificates', icon: Award, badge: reports.length > 0 ? reports.length.toString() : undefined },
     { id: 'analytics', label: 'Field Analytics', icon: Activity },
-    { id: 'notifications', label: 'Notifications', icon: Bell },
+    { id: 'notifications', label: 'Notifications', icon: Bell, badge: unreadNotifications > 0 ? unreadNotifications.toString() : undefined },
     { id: 'profile', label: 'My Profile', icon: User },
     { id: 'support', label: 'Help & Support', icon: HelpCircle },
   ];
@@ -674,8 +818,10 @@ export const FarmerDashboard: React.FC = () => {
               title="Notifications"
             >
               <Bell className="w-4 h-4" />
-              {summary && summary.parcels_count > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              {unreadNotifications > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#008C45] text-white font-mono text-[10px] font-bold flex items-center justify-center shadow-xs">
+                  {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                </span>
               )}
             </button>
 
@@ -968,6 +1114,7 @@ export const FarmerDashboard: React.FC = () => {
                     <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {summary.parcels.map((p) => {
                         const isVerified = p.verification_status === 'VERIFIED';
+                        const parcelReport = reports.find((r) => r.parcel_id === p.id);
                         return (
                           <div 
                             key={p.id}
@@ -993,11 +1140,27 @@ export const FarmerDashboard: React.FC = () => {
                                 Khata: {p.khata_number} • Plot: {p.plot_number} • {p.district}
                               </div>
                             </div>
-                            <div className="pt-3 border-t border-[#E2E9E4] flex items-center justify-between text-xs font-mono">
+                            <div className="pt-3 border-t border-[#E2E9E4] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
                               <span className="font-semibold text-[#172B22]">Area: {p.area_acres} Acres</span>
-                              <span className="text-[#008C45] group-hover:underline text-[11px] font-semibold flex items-center gap-1">
-                                View on GIS Map &rarr;
-                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (parcelReport) {
+                                      navigate(`/reports?reportId=${parcelReport.id}`);
+                                    } else {
+                                      navigate(`/uav-surveys?parcelId=${p.id}`);
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded-md bg-emerald-50 text-[#008C45] border border-emerald-200 hover:bg-[#008C45] hover:text-white transition-colors text-[10px] font-sans font-semibold cursor-pointer"
+                                >
+                                  {parcelReport ? 'View Yield Report →' : 'Schedule UAV Survey →'}
+                                </button>
+                                <span className="text-[#008C45] group-hover:underline text-[11px] font-semibold flex items-center gap-1 font-sans">
+                                  GIS Map &rarr;
+                                </span>
+                              </div>
                             </div>
                           </div>
                         );
@@ -1150,18 +1313,32 @@ export const FarmerDashboard: React.FC = () => {
                           title="Click to view exact parcel boundaries and satellite GIS location"
                         >
                           <div>
-                            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                            <div className="flex items-center justify-between pb-2 border-b border-slate-100 gap-2">
                               <span className="font-mono font-bold text-sm text-[#172B22] group-hover:text-[#008C45] transition-colors flex items-center gap-1.5">
                                 <MapPin className="w-4 h-4 text-[#008C45]" />
                                 Plot No. {p.plot_number} ({p.parcel_code})
                               </span>
-                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                                isVerified 
-                                  ? 'bg-[#E6F4EA] text-[#008C45] border border-[#008C45]/20' 
-                                  : 'bg-amber-50 text-amber-700 border border-amber-200'
-                              }`}>
-                                {isVerified ? '✓ VERIFIED CADASTRAL' : 'PENDING VERIFICATION'}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                                  isVerified 
+                                    ? 'bg-[#E6F4EA] text-[#008C45] border border-[#008C45]/20' 
+                                    : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                }`}>
+                                  {isVerified ? '✓ VERIFIED CADASTRAL' : 'PENDING VERIFICATION'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setParcelToDelete(p);
+                                  }}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                                  title={`Delete Parcel ${p.parcel_code}`}
+                                  aria-label={`Delete Parcel ${p.parcel_code}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
 
                             <div className="text-xs text-slate-600 space-y-1.5 font-mono pt-1">
@@ -1190,12 +1367,34 @@ export const FarmerDashboard: React.FC = () => {
                             </div>
                           </div>
 
-                          <div className="pt-3 border-t border-[#E2E9E4] flex items-center justify-between">
+                          <div className="pt-3 border-t border-[#E2E9E4] flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[11px] text-slate-400 font-mono">SRID: 4326 (WGS84)</span>
-                            <span className="px-3 py-1.5 rounded-lg bg-[#E6F4EA] text-[#008C45] group-hover:bg-[#008C45] group-hover:text-white transition-all text-xs font-semibold flex items-center gap-1 shadow-2xs">
-                              <span>Open Exact GIS Location</span>
-                              <span>&rarr;</span>
-                            </span>
+                            <div className="flex items-center gap-2">
+                              {(() => {
+                                const parcelReport = reports.find((r) => r.parcel_id === p.id);
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (parcelReport) {
+                                        navigate(`/reports?reportId=${parcelReport.id}`);
+                                      } else {
+                                        navigate(`/uav-surveys?parcelId=${p.id}`);
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-600 hover:text-white transition-all text-xs font-semibold flex items-center gap-1 shadow-2xs cursor-pointer"
+                                  >
+                                    <span>{parcelReport ? 'View Yield Report' : 'Schedule UAV Survey'}</span>
+                                    <span>&rarr;</span>
+                                  </button>
+                                );
+                              })()}
+                              <span className="px-3 py-1.5 rounded-lg bg-[#E6F4EA] text-[#008C45] group-hover:bg-[#008C45] group-hover:text-white transition-all text-xs font-semibold flex items-center gap-1 shadow-2xs">
+                                <span>Open Exact GIS Location</span>
+                                <span>&rarr;</span>
+                              </span>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1224,7 +1423,7 @@ export const FarmerDashboard: React.FC = () => {
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
-                    onClick={triggerPhotogrammetry}
+                    onClick={() => triggerPhotogrammetry()}
                     disabled={isReconstructing}
                     className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#008C45] to-[#006B36] text-white text-xs font-semibold flex items-center gap-2 shadow-xs hover:shadow-md transition-all cursor-pointer disabled:opacity-60"
                   >
@@ -1584,32 +1783,48 @@ export const FarmerDashboard: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-[#E2E9E4] text-[#172B22]">
                       {summary?.parcels && summary.parcels.length > 0 ? (
-                        summary.parcels.map((p, idx) => (
-                          <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                            <td className="py-3.5 px-4 font-bold text-[#008C45]">{p.parcel_code}</td>
-                            <td className="py-3.5 px-4">{p.khata_number} / {p.plot_number}</td>
-                            <td className="py-3.5 px-4">{p.area_acres} Acres</td>
-                            <td className="py-3.5 px-4 font-sans font-medium">{p.primary_crop}</td>
-                            <td className="py-3.5 px-4 font-bold">
-                              {idx === 0 && latestRecon?.volume_cubic_meters ? `${latestRecon.volume_cubic_meters} m³` : '—'}
-                            </td>
-                            <td className="py-3.5 px-4 font-bold text-[#008C45]">
-                              {idx === 0 && latestRecon?.estimated_mass_quintals ? `${latestRecon.estimated_mass_quintals} Q` : '—'}
-                            </td>
-                            <td className="py-3.5 px-4 font-bold">
-                              {idx === 0 && latestRecon?.estimated_mass_quintals ? `${(latestRecon.estimated_mass_quintals / p.area_acres).toFixed(1)} Q/ac` : 'Pending'}
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                idx === 0 && latestRecon 
-                                  ? 'bg-[#ECFDF5] text-[#008C45] border border-[#A7F3D0]' 
-                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
-                              }`}>
-                                {idx === 0 && latestRecon ? '3D Scan Completed' : (p.verification_status || 'Awaiting UAV Survey')}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
+                        summary.parcels.map((p, idx) => {
+                          const parcelReport = reports.find((r) => r.parcel_id === p.id || r.parcel_code === p.parcel_code);
+                          const parcelRecon = reconstructions.find((rc) => rc.parcel_id === p.id || rc.parcel_code === p.parcel_code) || (idx === 0 ? latestRecon : null);
+                          const volM3 = parcelReport?.heap_volume_m3 ?? parcelRecon?.volume_cubic_meters;
+                          const yieldQtl = parcelReport?.estimated_yield_quintals ?? parcelRecon?.estimated_mass_quintals;
+                          return (
+                            <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
+                              <td className="py-3.5 px-4 font-bold text-[#008C45]">{p.parcel_code}</td>
+                              <td className="py-3.5 px-4">{p.khata_number} / {p.plot_number}</td>
+                              <td className="py-3.5 px-4">{p.area_acres} Acres</td>
+                              <td className="py-3.5 px-4 font-sans font-medium">{p.primary_crop}</td>
+                              <td className="py-3.5 px-4 font-bold">
+                                {volM3 ? `${volM3} m³` : '—'}
+                              </td>
+                              <td className="py-3.5 px-4 font-bold text-[#008C45]">
+                                {yieldQtl ? `${yieldQtl} Q` : '—'}
+                              </td>
+                              <td className="py-3.5 px-4 font-bold">
+                                {yieldQtl && p.area_acres ? `${(yieldQtl / p.area_acres).toFixed(1)} Q/ac` : 'Pending'}
+                              </td>
+                              <td className="py-3.5 px-4">
+                                {parcelReport ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => navigate(`/reports?reportId=${parcelReport.id}`)}
+                                    className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#008C45] border border-[#A7F3D0] hover:bg-[#008C45] hover:text-white transition-colors cursor-pointer"
+                                  >
+                                    Report Ready →
+                                  </button>
+                                ) : (
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    parcelRecon 
+                                      ? 'bg-[#ECFDF5] text-[#008C45] border border-[#A7F3D0]' 
+                                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                  }`}>
+                                    {parcelRecon ? '3D Scan Completed' : (p.verification_status || 'Awaiting UAV Survey')}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                       ) : (
                         <tr>
                           <td colSpan={8} className="py-8 text-center text-slate-400 font-sans">
@@ -1760,7 +1975,106 @@ export const FarmerDashboard: React.FC = () => {
                 </div>
               </div>
 
-              {certificates.length === 0 ? (
+              {/* Automated Parcel-Linked Volumetric Yield Reports */}
+              {reports.length > 0 && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display font-bold text-sm text-[#172B22] flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-[#008C45]" />
+                      <span>Parcel-Linked Photogrammetric Yield Reports ({reports.length})</span>
+                    </h3>
+                    {selectedReportId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedReportId(null);
+                          navigate('/reports', { replace: true });
+                        }}
+                        className="text-[11px] font-mono text-[#008C45] hover:underline cursor-pointer"
+                      >
+                        Show all reports
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4">
+                    {reports.map((r) => {
+                      const isHighlighted = selectedReportId === r.id;
+                      return (
+                        <div
+                          key={r.id}
+                          className={`rounded-2xl p-5 border transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-5 ${
+                            isHighlighted
+                              ? 'border-[#008C45] bg-[#ECFDF5]/60 ring-2 ring-[#008C45]/20 shadow-sm'
+                              : 'border-[#E2E9E4] bg-[#F7F9F8] hover:border-[#008C45]/40'
+                          }`}
+                        >
+                          <div className="space-y-2.5 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-bold text-base text-[#172B22]">{r.report_code}</span>
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                3D VOLUMETRIC REPORT READY
+                              </span>
+                              {r.scale_residual_pct != null && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                                  AprilTag Residual: {Number(r.scale_residual_pct).toFixed(2)}%
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-white p-3 rounded-xl border border-[#E2E9E4]">
+                              <div>
+                                <div className="text-[10px] text-slate-400 font-mono uppercase">Plot / Khata</div>
+                                <div className="font-mono font-bold text-[#172B22]">{r.plot_no} / {r.khata_no}</div>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-slate-400 font-mono uppercase">3D Heap Volume</div>
+                                <div className="font-mono font-bold text-blue-700">{Number(r.heap_volume_m3).toFixed(2)} m³</div>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-slate-400 font-mono uppercase">Est. Harvest Yield</div>
+                                <div className="font-mono font-bold text-[#008C45]">{Number(r.estimated_yield_quintals).toFixed(2)} Qtl</div>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-slate-400 font-mono uppercase">Recorded Area</div>
+                                <div className="font-mono font-bold text-[#172B22]">{r.recorded_area_acres} Ac • {r.crop_variety}</div>
+                              </div>
+                            </div>
+
+                            <div className="text-[11px] text-slate-600 font-mono flex flex-wrap items-center gap-3">
+                              <span>Location: <strong className="text-[#172B22]">{r.location_summary}</strong></span>
+                              {r.parcel_code && <span>• Parcel: <strong>{r.parcel_code}</strong></span>}
+                              {r.survey_code && <span>• Survey: <strong>{r.survey_code}</strong></span>}
+                              <span>• Generated: {new Date(r.generated_at).toLocaleString()}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('reconstructions')}
+                              className="px-3.5 py-2.5 rounded-xl border border-[#E2E9E4] bg-white hover:bg-slate-50 text-[#172B22] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Box className="w-4 h-4 text-[#008C45]" />
+                              <span>3D Yield View</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPrintableReport(r)}
+                              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#008C45] to-[#006B36] text-white text-xs font-semibold flex items-center gap-2 shadow-xs hover:shadow-md transition-all cursor-pointer"
+                            >
+                              <Printer className="w-4 h-4" />
+                              <span>Print / Download Certificate</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {reports.length === 0 && certificates.length === 0 ? (
                 <div className="py-14 text-center rounded-xl border border-dashed border-[#E2E9E4] bg-[#F7F9F8] p-6 space-y-3">
                   <Award className="w-10 h-10 text-slate-400 mx-auto" />
                   <p className="text-sm font-semibold text-[#172B22]">No assessment reports generated yet.</p>
@@ -1783,8 +2097,12 @@ export const FarmerDashboard: React.FC = () => {
                     <span>Generate Assessment Report Now</span>
                   </button>
                 </div>
-              ) : (
+              ) : certificates.length > 0 ? (
                 <div className="space-y-4">
+                  <h3 className="font-display font-bold text-sm text-[#172B22] flex items-center gap-2">
+                    <FileCheck className="w-4 h-4 text-[#008C45]" />
+                    <span>Signed Assessment Certificates ({certificates.length})</span>
+                  </h3>
                   {certificates.map((c) => (
                     <div 
                       key={c.id} 
@@ -1850,133 +2168,228 @@ export const FarmerDashboard: React.FC = () => {
                     </div>
                   ))}
                 </div>
-              )}
+              ) : null}
             </div>
           )}
 
           {/* TAB 5: UAV SURVEYS & IMAGERY MANAGEMENT */}
           {activeTab === 'surveys' && (
             <div className="space-y-6">
-              <div className="bg-white border border-[#E2E9E4] rounded-2xl p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <h2 className="font-display font-bold text-xl text-[#172B22] flex items-center gap-2">
-                    <Radio className="w-5 h-5 text-[#008C45]" />
-                    <span>Autonomous UAV Flight Surveys & Image Management</span>
-                  </h2>
-                  <p className="text-xs text-[#64746A] mt-1">
-                    Flight telemetry, sensor ground sampling distance (GSD), and multi-view photogrammetry image uploads.
-                  </p>
+              <div className="bg-white border border-[#E2E9E4] rounded-2xl p-6 shadow-xs space-y-4">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="font-display font-bold text-xl text-[#172B22] flex items-center gap-2">
+                      <Radio className="w-5 h-5 text-[#008C45]" />
+                      <span>Autonomous UAV Flight Surveys & Image Management</span>
+                    </h2>
+                    <p className="text-xs text-[#64746A] mt-1">
+                      Select a registered parcel, schedule or pick its UAV mission, upload multi-view heap frames, and run 3D reconstruction.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => handleScheduleNewSurvey()}
+                      disabled={isSchedulingSurvey}
+                      className="px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      {isSchedulingSurvey ? <Loader2 className="w-4 h-4 animate-spin text-emerald-700" /> : <Plus className="w-4 h-4 text-emerald-700" />}
+                      <span>Schedule New Flight</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        const visibleSurveys = selectedSurveyParcelId
+                          ? surveys.filter((s) => s.parcel_id === selectedSurveyParcelId)
+                          : surveys;
+                        const firstSrv = visibleSurveys[0] || surveys[0];
+                        if (firstSrv) {
+                          setSelectedSurveyId(firstSrv.id);
+                        }
+                        setShowImageUploadModal(true);
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#008C45] to-[#006B36] text-white text-xs font-semibold flex items-center gap-2 shadow-xs hover:shadow-md transition-all cursor-pointer"
+                    >
+                      <FolderUp className="w-4 h-4" />
+                      <span>Upload Multi-View Imagery</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={handleScheduleNewSurvey}
-                    disabled={isSchedulingSurvey}
-                    className="px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
-                  >
-                    {isSchedulingSurvey ? <Loader2 className="w-4 h-4 animate-spin text-emerald-700" /> : <Plus className="w-4 h-4 text-emerald-700" />}
-                    <span>Schedule New Flight</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (surveys.length > 0) {
-                        setSelectedSurveyId(surveys[0].id);
-                      }
-                      setShowImageUploadModal(true);
-                    }}
-                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#008C45] to-[#006B36] text-white text-xs font-semibold flex items-center gap-2 shadow-xs hover:shadow-md transition-all cursor-pointer"
-                  >
-                    <FolderUp className="w-4 h-4" />
-                    <span>Upload Multi-View Imagery</span>
-                  </button>
-                </div>
+                {/* Parcel Selector & Selected Field Summary Card */}
+                {summary?.parcels && summary.parcels.length > 0 && (
+                  <div className="pt-4 border-t border-[#E2E9E4] grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                    <div className="lg:col-span-5">
+                      <label className="text-[11px] font-bold text-[#172B22] uppercase tracking-wider font-mono block mb-1">
+                        Target Cadastral Parcel
+                      </label>
+                      <select
+                        value={selectedSurveyParcelId}
+                        onChange={(e) => setSelectedSurveyParcelId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E2E9E4] bg-[#F7F9F8] text-xs font-mono text-[#172B22] focus:border-[#008C45] focus:outline-none"
+                      >
+                        <option value="">All Registered Parcels ({summary.parcels.length})</option>
+                        {summary.parcels.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.parcel_code} — Plot {p.plot_number} (Khata {p.khata_number}, {p.district})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {(() => {
+                      const activeParcel = summary.parcels.find((p) => p.id === selectedSurveyParcelId);
+                      if (!activeParcel) return null;
+                      return (
+                        <div className="lg:col-span-7 p-3.5 rounded-xl bg-[#ECFDF5]/60 border border-[#A7F3D0] flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="space-y-0.5">
+                            <div className="font-bold text-[#172B22] flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-[#008C45]" />
+                              <span>{activeParcel.parcel_code} • Plot {activeParcel.plot_number} (Khata {activeParcel.khata_number})</span>
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-600">
+                              {activeParcel.village}, {activeParcel.sub_district}, {activeParcel.district} • {activeParcel.area_acres} Acres • {activeParcel.primary_crop}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => triggerPhotogrammetry(undefined, activeParcel.id)}
+                            disabled={isReconstructing}
+                            className="px-3.5 py-2 rounded-lg bg-[#008C45] hover:bg-[#006B36] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Cpu className={`w-3.5 h-3.5 ${isReconstructing ? 'animate-spin' : ''}`} />
+                            <span>Run Reconstruction</span>
+                          </button>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
 
               {/* Surveys Grid */}
-              {surveys.length === 0 ? (
-                <div className="py-14 text-center rounded-2xl border border-dashed border-[#E2E9E4] bg-white p-6 space-y-3">
-                  <Radio className="w-10 h-10 text-slate-400 mx-auto" />
-                  <p className="text-sm font-semibold text-[#172B22]">No scheduled or completed UAV surveys found.</p>
-                  <p className="text-xs text-[#64746A] max-w-md mx-auto">
-                    Initiate a survey mission or trigger autonomous flight scanning across your registered parcels.
-                  </p>
-                  <button
-                    onClick={handleScheduleNewSurvey}
-                    className="px-4 py-2 rounded-xl bg-[#008C45] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Schedule Initial UAV Flight</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                  {surveys.map((s) => (
-                    <div 
-                      key={s.id} 
-                      className="border border-[#E2E9E4] rounded-2xl p-5 bg-white shadow-xs space-y-4 font-mono text-xs hover:border-[#008C45]/50 transition-all"
-                    >
-                      <div className="flex items-center justify-between pb-3 border-b border-[#E2E9E4]">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-sm text-[#172B22]">{s.survey_code}</span>
-                          <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-sans">
-                            {s.drone_model}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 font-sans flex items-center gap-1">
-                            <Camera className="w-3 h-3 text-blue-600" />
-                            <span>{s.image_count ?? 0} Image{(s.image_count === 1) ? '' : 's'}</span>
-                          </span>
-                        </div>
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                          s.flight_status === 'COMPLETED' 
-                            ? 'bg-[#ECFDF5] text-[#008C45] border border-[#A7F3D0]' 
-                            : 'bg-amber-100 text-amber-800'
-                        }`}>
-                          {s.flight_status}
-                        </span>
-                      </div>
+              {(() => {
+                const visibleSurveys = selectedSurveyParcelId
+                  ? surveys.filter((s) => s.parcel_id === selectedSurveyParcelId)
+                  : surveys;
 
-                      <div className="grid grid-cols-2 gap-3 text-slate-600">
-                        <div>Parcel Code: <strong className="text-[#172B22] font-bold">{s.parcel_code}</strong></div>
-                        <div>GSD: <strong className="text-[#172B22]">{s.ground_sampling_distance_cm} cm/px</strong></div>
-                        <div>Flight Altitude: <strong className="text-[#172B22]">{s.altitude_meters}m AGL</strong></div>
-                        <div>Front/Side Overlap: <strong className="text-[#172B22]">{s.front_overlap_percent}% / {s.side_overlap_percent}%</strong></div>
-                      </div>
-
-                      <div className="pt-2 border-t border-[#E2E9E4] flex items-center justify-between">
-                        <span className="text-[10px] text-slate-400">
-                          {new Date(s.scheduled_datetime).toLocaleDateString()} at {new Date(s.scheduled_datetime).toLocaleTimeString()}
-                        </span>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => handleViewSurveyImages(s)}
-                            className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[11px] font-semibold text-blue-800 cursor-pointer flex items-center gap-1 transition-all"
-                            title="View uploaded multi-view frames"
-                          >
-                            <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-                            <span>View Images ({s.image_count ?? 0})</span>
-                          </button>
-                          <button
-                            onClick={() => {
-                              setSelectedSurveyId(s.id);
-                              setShowImageUploadModal(true);
-                            }}
-                            className="px-2.5 py-1 rounded-lg border border-[#E2E9E4] hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
-                          >
-                            Add Images
-                          </button>
-                          <button
-                            onClick={() => setActiveTab('reconstructions')}
-                            className="px-2.5 py-1 rounded-lg bg-[#ECFDF5] text-[#008C45] border border-[#A7F3D0] hover:bg-[#008C45] hover:text-white transition-all text-[11px] font-semibold cursor-pointer"
-                          >
-                            View 3D Model
-                          </button>
-                        </div>
-                      </div>
+                if (visibleSurveys.length === 0) {
+                  return (
+                    <div className="py-14 text-center rounded-2xl border border-dashed border-[#E2E9E4] bg-white p-6 space-y-3">
+                      <Radio className="w-10 h-10 text-slate-400 mx-auto" />
+                      <p className="text-sm font-semibold text-[#172B22]">
+                        {selectedSurveyParcelId
+                          ? 'No UAV surveys scheduled for this parcel yet.'
+                          : 'No scheduled or completed UAV surveys found.'}
+                      </p>
+                      <p className="text-xs text-[#64746A] max-w-md mx-auto">
+                        Schedule a survey mission for the selected field, upload heap images, and start 3D reconstruction.
+                      </p>
+                      <button
+                        onClick={() => handleScheduleNewSurvey()}
+                        className="px-4 py-2 rounded-xl bg-[#008C45] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Schedule UAV Flight Now</span>
+                      </button>
                     </div>
-                  ))}
-                </div>
-              )}
+                  );
+                }
+
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    {visibleSurveys.map((s) => {
+                      const linkedReport = reports.find((r) => r.survey_id === s.id);
+                      const statusStyle =
+                        s.flight_status === 'COMPLETED'
+                          ? 'bg-[#ECFDF5] text-[#008C45] border border-[#A7F3D0]'
+                          : s.flight_status === 'FAILED'
+                            ? 'bg-red-50 text-red-700 border border-red-200'
+                            : s.flight_status === 'PROCESSING'
+                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                              : s.flight_status === 'IMAGES_UPLOADED'
+                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                : 'bg-amber-100 text-amber-800';
+                      return (
+                        <div
+                          key={s.id}
+                          className="border border-[#E2E9E4] rounded-2xl p-5 bg-white shadow-xs space-y-4 font-mono text-xs hover:border-[#008C45]/50 transition-all"
+                        >
+                          <div className="flex items-center justify-between pb-3 border-b border-[#E2E9E4]">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-sm text-[#172B22]">{s.survey_code}</span>
+                              <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-sans">
+                                {s.drone_model}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 font-sans flex items-center gap-1">
+                                <Camera className="w-3 h-3 text-blue-600" />
+                                <span>{s.image_count ?? 0} Image{(s.image_count === 1) ? '' : 's'}</span>
+                              </span>
+                            </div>
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${statusStyle}`}>
+                              {s.flight_status}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-3 text-slate-600">
+                            <div>Parcel Code: <strong className="text-[#172B22] font-bold">{s.parcel_code}</strong></div>
+                            <div>GSD: <strong className="text-[#172B22]">{s.ground_sampling_distance_cm} cm/px</strong></div>
+                            <div>Flight Altitude: <strong className="text-[#172B22]">{s.altitude_meters}m AGL</strong></div>
+                            <div>Front/Side Overlap: <strong className="text-[#172B22]">{s.front_overlap_percent}% / {s.side_overlap_percent}%</strong></div>
+                          </div>
+
+                          <div className="pt-2 border-t border-[#E2E9E4] flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10px] text-slate-400">
+                              {new Date(s.scheduled_datetime).toLocaleDateString()} at {new Date(s.scheduled_datetime).toLocaleTimeString()}
+                            </span>
+
+                            <div className="flex flex-wrap items-center gap-2 font-sans">
+                              <button
+                                onClick={() => handleViewSurveyImages(s)}
+                                className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[11px] font-semibold text-blue-800 cursor-pointer flex items-center gap-1 transition-all"
+                                title="View uploaded multi-view frames"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                                <span>Images ({s.image_count ?? 0})</span>
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setSelectedSurveyId(s.id);
+                                  setShowImageUploadModal(true);
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-[#E2E9E4] hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                              >
+                                Add Images
+                              </button>
+                              <button
+                                onClick={() => triggerPhotogrammetry(s.id, s.parcel_id)}
+                                disabled={isReconstructing}
+                                className="px-2.5 py-1 rounded-lg bg-[#008C45] text-white hover:bg-[#006B36] transition-all text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                Run Reconstruction
+                              </button>
+                              {linkedReport ? (
+                                <button
+                                  onClick={() => navigate(`/reports?reportId=${linkedReport.id}`)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#ECFDF5] text-[#008C45] border border-[#A7F3D0] hover:bg-[#008C45] hover:text-white transition-all text-[11px] font-semibold cursor-pointer"
+                                >
+                                  View Report &rarr;
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={() => setActiveTab('reconstructions')}
+                                  className="px-2.5 py-1 rounded-lg bg-[#ECFDF5] text-[#008C45] border border-[#A7F3D0] hover:bg-[#008C45] hover:text-white transition-all text-[11px] font-semibold cursor-pointer"
+                                >
+                                  View 3D Model
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
               {/* Multi-View Image Upload Modal */}
               {showImageUploadModal && (
@@ -2071,8 +2484,12 @@ export const FarmerDashboard: React.FC = () => {
                                     : `Validating and uploading ${files.length} image(s)...`
                                 );
 
+                                const selectedSurveyObj = surveys.find((sv) => sv.id === srvTarget);
                                 const formData = new FormData();
                                 formData.append('survey_id', srvTarget);
+                                if (selectedSurveyObj?.parcel_id) {
+                                  formData.append('parcel_id', selectedSurveyObj.parcel_id);
+                                }
                                 formData.append('source_type', uploadSource);
                                 for (let i = 0; i < currentChunk.length; i++) {
                                   formData.append('files', currentChunk[i]);
@@ -2086,7 +2503,7 @@ export const FarmerDashboard: React.FC = () => {
 
                               alert(`Successfully uploaded ${totalUploaded} image(s)! Quality validation passed.`);
                               setShowImageUploadModal(false);
-                              fetchTabDetails('surveys');
+                              await Promise.all([fetchTabDetails('surveys'), fetchNotifications()]);
                             } catch (err: any) {
                               alert(err.response?.data?.detail || err.message || 'Image upload failed. If files are very large, try selecting fewer at a time.');
                             } finally {
@@ -2256,9 +2673,22 @@ export const FarmerDashboard: React.FC = () => {
           {/* TAB 7: NOTIFICATIONS */}
           {activeTab === 'notifications' && (
             <div className="bg-white border border-[#E2E9E4] rounded-2xl p-6 shadow-xs space-y-4">
-              <div className="pb-3 border-b border-[#E2E9E4]">
-                <h2 className="font-display font-bold text-xl text-[#172B22]">Notification Center</h2>
-                <p className="text-xs text-[#64746A]">Agricultural field alerts, survey readiness notifications, and cadastral reports.</p>
+              <div className="pb-3 border-b border-[#E2E9E4] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display font-bold text-xl text-[#172B22]">Notification Center</h2>
+                  <p className="text-xs text-[#64746A]">
+                    Closed-loop parcel registration alerts, UAV survey prompts, and completed volumetric yield reports.
+                  </p>
+                </div>
+                {unreadNotifications > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleMarkAllNotificationsRead}
+                    className="px-3.5 py-2 rounded-xl border border-[#E2E9E4] hover:border-[#008C45] hover:bg-[#ECFDF5] text-xs font-semibold text-[#172B22] transition-all cursor-pointer"
+                  >
+                    Mark all as read ({unreadNotifications})
+                  </button>
+                )}
               </div>
 
               {notifications.length === 0 ? (
@@ -2268,15 +2698,38 @@ export const FarmerDashboard: React.FC = () => {
               ) : (
                 <div className="space-y-3">
                   {notifications.map((n) => (
-                    <div key={n.id} className="p-4 rounded-xl border border-[#E2E9E4] bg-[#F7F9F8] flex items-start gap-3">
-                      <Bell className="w-4 h-4 text-[#008C45] shrink-0 mt-0.5" />
-                      <div>
-                        <h5 className="font-semibold text-xs text-[#172B22]">{n.title}</h5>
-                        <p className="text-xs text-slate-600 mt-0.5">{n.message}</p>
-                        <span className="text-[10px] font-mono text-slate-400 mt-1 block">
-                          {new Date(n.created_at).toLocaleString()}
-                        </span>
+                    <div
+                      key={n.id}
+                      onClick={() => handleNotificationClick(n)}
+                      className={`p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-4 ${
+                        !n.is_read
+                          ? 'border-[#008C45]/50 bg-[#ECFDF5]/60 hover:bg-[#ECFDF5]'
+                          : 'border-[#E2E9E4] bg-[#F7F9F8] hover:border-[#008C45]/30'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <Bell className={`w-4 h-4 shrink-0 mt-0.5 ${!n.is_read ? 'text-[#008C45]' : 'text-slate-400'}`} />
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h5 className="font-semibold text-xs text-[#172B22]">{n.title}</h5>
+                            {!n.is_read && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-[#008C45] text-white uppercase tracking-wider">
+                                Unread
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-white border border-[#E2E9E4] text-slate-600">
+                              {n.type}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600">{n.message}</p>
+                          <span className="text-[10px] font-mono text-slate-400 block">
+                            {new Date(n.created_at).toLocaleString()}
+                          </span>
+                        </div>
                       </div>
+                      <span className="text-[11px] font-semibold text-[#008C45] shrink-0 self-center">
+                        {n.type === 'REPORT_READY' ? 'View Report →' : 'Open UAV Surveys →'}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -2394,9 +2847,166 @@ export const FarmerDashboard: React.FC = () => {
         onClose={() => setShowAddParcelModal(false)}
         onSuccess={() => {
           fetchSummary();
+          fetchNotifications();
         }}
         defaultDistrict="Cuttack"
       />
+
+      {/* MODAL: PRINTABLE VOLUMETRIC YIELD REPORT CERTIFICATE */}
+      {printableReport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white w-full max-w-2xl rounded-2xl overflow-hidden shadow-2xl border border-[#E2E9E4]">
+            <div className="p-5 bg-gradient-to-r from-[#008C45] to-[#006B36] text-white flex items-center justify-between print:bg-white print:text-black print:border-b print:border-slate-300">
+              <div>
+                <div className="text-[10px] font-mono uppercase tracking-widest opacity-80">AgriSentinel Digital Cadastral Assessment</div>
+                <h3 className="font-display font-bold text-lg">Volumetric Paddy Yield Certificate</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintableReport(null)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white print:hidden cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E2E9E4]">
+                <div>
+                  <span className="text-[10px] font-mono text-slate-400 uppercase block">Report Reference</span>
+                  <span className="font-mono font-bold text-base text-[#172B22]">{printableReport.report_code}</span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] font-mono text-slate-400 uppercase block">Generated At</span>
+                  <span className="font-mono text-[#172B22]">{new Date(printableReport.generated_at).toLocaleString()}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 bg-[#F7F9F8] p-4 rounded-xl border border-[#E2E9E4]">
+                <div>
+                  <span className="text-[10px] font-mono text-slate-400 uppercase block">Plot / Khata No.</span>
+                  <span className="font-mono font-bold text-[#172B22]">{printableReport.plot_no} / {printableReport.khata_no}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-mono text-slate-400 uppercase block">Recorded Area</span>
+                  <span className="font-mono font-bold text-[#172B22]">{printableReport.recorded_area_acres} Acres</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-mono text-slate-400 uppercase block">Crop Variety</span>
+                  <span className="font-semibold text-[#172B22]">{printableReport.crop_variety}</span>
+                </div>
+                <div className="col-span-2 sm:col-span-3">
+                  <span className="text-[10px] font-mono text-slate-400 uppercase block">Cadastral Location</span>
+                  <span className="font-medium text-[#172B22]">{printableReport.location_summary}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/50">
+                  <span className="text-[10px] font-mono text-blue-700 uppercase block">3D DEM Heap Volume</span>
+                  <span className="font-mono font-bold text-xl text-[#172B22]">{Number(printableReport.heap_volume_m3).toFixed(2)} m³</span>
+                </div>
+                <div className="p-4 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5]/60">
+                  <span className="text-[10px] font-mono text-[#008C45] uppercase block">Estimated Paddy Mass</span>
+                  <span className="font-mono font-bold text-xl text-[#008C45]">{Number(printableReport.estimated_yield_quintals).toFixed(2)} Quintals</span>
+                </div>
+                <div className="p-4 rounded-xl border border-[#E2E9E4] bg-[#F7F9F8]">
+                  <span className="text-[10px] font-mono text-slate-500 uppercase block">Scale Residual Error</span>
+                  <span className="font-mono font-bold text-xl text-[#172B22]">
+                    {printableReport.scale_residual_pct != null ? `${Number(printableReport.scale_residual_pct).toFixed(2)}%` : '0.00%'}
+                  </span>
+                </div>
+              </div>
+
+              {printableReport.verification_hash && (
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[10px] text-slate-600 break-all">
+                  <strong>SHA-256 Digest:</strong> {printableReport.verification_hash}
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 bg-[#F7F9F8] border-t border-[#E2E9E4] flex items-center justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => setPrintableReport(null)}
+                className="px-4 py-2 rounded-xl border border-[#E2E9E4] bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-4 py-2 rounded-xl bg-[#008C45] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print / Save PDF</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DELETE PARCEL CONFIRMATION */}
+      {parcelToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white w-full max-w-md rounded-2xl overflow-hidden shadow-2xl border border-[#E2E9E4]">
+            <div className="p-4 border-b border-[#E2E9E4] flex items-center justify-between bg-red-50/70">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-red-600" />
+                <h3 className="font-display font-bold text-base text-[#172B22]">Delete Cadastral Parcel</h3>
+              </div>
+              <button
+                type="button"
+                disabled={isDeletingParcel}
+                onClick={() => setParcelToDelete(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-600">
+              <p>
+                Are you sure you want to permanently delete parcel{' '}
+                <strong className="font-mono text-[#172B22]">{parcelToDelete.parcel_code}</strong>{' '}
+                (Plot <strong className="font-mono">{parcelToDelete.plot_number}</strong>,{' '}
+                {parcelToDelete.village}, {parcelToDelete.district})?
+              </p>
+
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1">
+                <div className="font-semibold">This action cannot be undone.</div>
+                <div>
+                  All linked UAV flight surveys, uploaded imagery, 3D heap reconstructions, notifications
+                  {reports.some((r) => r.parcel_id === parcelToDelete.id)
+                    ? ', and generated Volumetric Yield Reports for this parcel '
+                    : ' for this parcel '}
+                  will also be permanently removed.
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 bg-[#F7F9F8] border-t border-[#E2E9E4] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingParcel}
+                onClick={() => setParcelToDelete(null)}
+                className="px-4 py-2 rounded-xl border border-[#E2E9E4] bg-white text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingParcel}
+                onClick={handleConfirmDeleteParcel}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isDeletingParcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                <span>{isDeletingParcel ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL: PROTOCOL LEARN MORE */}
       {showProtocolModal && (

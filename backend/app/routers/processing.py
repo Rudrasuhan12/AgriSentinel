@@ -15,10 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.user import User, UserRole
 from app.models.parcel import FarmerParcel
-from app.models.survey import UAVSurvey, SurveyImage
+from app.models.survey import UAVSurvey, SurveyImage, FlightStatus
 from app.models.reconstruction import HeapReconstruction, ReconstructionJobStatus
 from app.models.certificate import YieldCertificate, CertificateStatus
 from app.core.dependencies import get_current_user
+from app.services.report_automation import (
+    finalize_reconstruction_and_generate_report,
+    mark_schedule_survey_notifications_read,
+)
 from app.core.photogrammetry.photogrammetry_pipeline import photogrammetry_engine
 from pydantic import BaseModel, Field
 from app.core.photogrammetry.reconstruction_runner import (
@@ -86,7 +90,8 @@ async def process_canopy_segmentation(
 
 @router.post("/reconstruction/start", status_code=status.HTTP_202_ACCEPTED)
 async def start_photogrammetric_reconstruction_job(
-    survey_id: uuid.UUID = Form(...),
+    survey_id: Optional[uuid.UUID] = Form(None),
+    parcel_id: Optional[uuid.UUID] = Form(None),
     scale_marker_id_a: Optional[int] = Form(None),
     scale_marker_id_b: Optional[int] = Form(None),
     scale_target_distance_m: Optional[float] = Form(None),
@@ -105,21 +110,37 @@ async def start_photogrammetric_reconstruction_job(
     and optional multi-view metric scale calibration.
     Runs in a dedicated background worker to keep the FastAPI event loop unblocked.
     """
-    stmt = (
-        select(UAVSurvey)
-        .options(selectinload(UAVSurvey.parcel))
-        .where(UAVSurvey.id == survey_id)
-    )
+    if not survey_id and not parcel_id:
+        raise HTTPException(status_code=400, detail="Either survey_id or parcel_id is required.")
+
+    if survey_id:
+        stmt = (
+            select(UAVSurvey)
+            .options(selectinload(UAVSurvey.parcel))
+            .where(UAVSurvey.id == survey_id)
+        )
+    else:
+        stmt = (
+            select(UAVSurvey)
+            .options(selectinload(UAVSurvey.parcel))
+            .where(UAVSurvey.parcel_id == parcel_id)
+            .order_by(UAVSurvey.created_at.desc())
+            .limit(1)
+        )
+
     res = await db.execute(stmt)
     survey = res.scalar_one_or_none()
     if not survey:
         raise HTTPException(status_code=404, detail="Survey mission not found.")
 
+    resolved_survey_id = survey.id
+    resolved_parcel_id = parcel_id or survey.parcel_id
+
     if survey.parcel and survey.parcel.farmer_id != current_user.id:
         if current_user.role not in [UserRole.ADMIN, UserRole.GOVERNMENT_OFFICIAL] and settings.ENVIRONMENT != "development":
             raise HTTPException(status_code=403, detail="Survey mission belongs to another farmer.")
 
-    stmt_imgs = select(SurveyImage).where(SurveyImage.survey_id == survey_id, SurveyImage.is_valid == True)
+    stmt_imgs = select(SurveyImage).where(SurveyImage.survey_id == resolved_survey_id, SurveyImage.is_valid == True)
     res_imgs = await db.execute(stmt_imgs)
     images = res_imgs.scalars().all()
     image_paths = [img.file_path for img in images if os.path.exists(img.file_path)]
@@ -131,7 +152,7 @@ async def start_photogrammetric_reconstruction_job(
         )
 
     # Check for existing reconstruction or create new one
-    stmt_existing = select(HeapReconstruction).where(HeapReconstruction.survey_id == survey_id)
+    stmt_existing = select(HeapReconstruction).where(HeapReconstruction.survey_id == resolved_survey_id)
     res_existing = await db.execute(stmt_existing)
     db_record = res_existing.scalar_one_or_none()
 
@@ -149,6 +170,7 @@ async def start_photogrammetric_reconstruction_job(
     }
 
     if db_record:
+        db_record.parcel_id = resolved_parcel_id
         db_record.job_status = ReconstructionJobStatus.QUEUED
         db_record.error_message = None
         db_record.scale_status = "UNSCALED"
@@ -157,7 +179,8 @@ async def start_photogrammetric_reconstruction_job(
         db_record.job_parameters_json = json.dumps(params_dict)
     else:
         db_record = HeapReconstruction(
-            survey_id=survey_id,
+            parcel_id=resolved_parcel_id,
+            survey_id=resolved_survey_id,
             job_status=ReconstructionJobStatus.QUEUED,
             scale_status="UNSCALED",
             pipeline_engine="PyCOLMAP 4.2.1 + COLMAP CUDA + Open3D",
@@ -167,6 +190,11 @@ async def start_photogrammetric_reconstruction_job(
             job_parameters_json=json.dumps(params_dict)
         )
         db.add(db_record)
+
+    await db.flush()
+    survey.flight_status = FlightStatus.PROCESSING
+    survey.job_id = db_record.id
+    await mark_schedule_survey_notifications_read(db, resolved_parcel_id)
 
     await db.commit()
     await db.refresh(db_record)
@@ -178,7 +206,7 @@ async def start_photogrammetric_reconstruction_job(
         background_tasks.add_task(
             run_reconstruction_job_async,
             reconstruction_id=db_record.id,
-            survey_id=survey_id,
+            survey_id=resolved_survey_id,
             image_paths=image_paths,
             max_image_size=params_dict["max_image_size"],
             cache_size_gb=params_dict["cache_size_gb"],
@@ -222,7 +250,8 @@ async def start_photogrammetric_reconstruction_job(
 
     return {
         "reconstruction_id": str(db_record.id),
-        "survey_id": str(survey_id),
+        "survey_id": str(resolved_survey_id),
+        "parcel_id": str(resolved_parcel_id),
         "job_status": db_record.job_status,
         "total_images": len(image_paths),
         "message": "Reconstruction job queued. Heavy CUDA/Open3D compute dispatched asynchronously."
@@ -470,6 +499,8 @@ async def process_photogrammetric_reconstruction(
     existing_recon = res_existing.scalar_one_or_none()
 
     if existing_recon:
+        existing_recon.parcel_id = survey.parcel_id
+        existing_recon.job_status = ReconstructionJobStatus.COMPLETED_VERIFIED
         existing_recon.volume_cubic_meters = recon_result.volume_m3
         existing_recon.bulk_density_kg_per_m3 = recon_result.bulk_density_kg_m3
         existing_recon.estimated_mass_quintals = recon_result.estimated_mass_quintals
@@ -479,7 +510,9 @@ async def process_photogrammetric_reconstruction(
         db_record = existing_recon
     else:
         db_record = HeapReconstruction(
+            parcel_id=survey.parcel_id,
             survey_id=survey_id,
+            job_status=ReconstructionJobStatus.COMPLETED_VERIFIED,
             volume_cubic_meters=recon_result.volume_m3,
             bulk_density_kg_per_m3=recon_result.bulk_density_kg_m3,
             estimated_mass_quintals=recon_result.estimated_mass_quintals,
@@ -489,43 +522,10 @@ async def process_photogrammetric_reconstruction(
         )
         db.add(db_record)
 
+    await db.flush()
+    await finalize_reconstruction_and_generate_report(db, db_record)
     await db.commit()
     await db.refresh(db_record)
-
-    # 4. Automatically generate/update Harvest Assessment Report
-    cert_stmt = select(YieldCertificate).where(
-        YieldCertificate.parcel_id == survey.parcel_id,
-        YieldCertificate.farmer_id == current_user.id
-    )
-    cert_res = await db.execute(cert_stmt)
-    cert = cert_res.scalar_one_or_none()
-
-    cert_number = f"CRT-OD-{datetime.now(timezone.utc).year}-{uuid.uuid4().hex[:6].upper()}"
-    raw_hash_data = f"{cert_number}:{survey.survey_code}:{current_user.id}:{recon_result.estimated_mass_quintals}:{datetime.now(timezone.utc).isoformat()}"
-    verification_hash = hashlib.sha256(raw_hash_data.encode()).hexdigest()
-
-    if cert:
-        cert.reconstruction_id = db_record.id
-        cert.verified_yield_quintals = recon_result.estimated_mass_quintals
-        cert.verification_hash = verification_hash
-        cert.issue_date = datetime.now(timezone.utc)
-        cert.status = CertificateStatus.ISSUED
-    else:
-        cert = YieldCertificate(
-            farmer_id=current_user.id,
-            parcel_id=survey.parcel_id,
-            reconstruction_id=db_record.id,
-            certificate_number=cert_number,
-            season="Kharif 2026",
-            crop_variety="Paddy (Swarna MTU)",
-            verified_yield_quintals=recon_result.estimated_mass_quintals,
-            issuing_authority="AgriSentinel Technical Assessment System",
-            authorized_signatory="AgriSentinel Automated Engine",
-            status=CertificateStatus.ISSUED,
-            verification_hash=verification_hash,
-        )
-        db.add(cert)
-    await db.commit()
 
     return {
         "reconstruction_id": str(db_record.id),

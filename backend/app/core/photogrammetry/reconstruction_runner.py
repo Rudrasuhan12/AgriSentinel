@@ -31,6 +31,11 @@ from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
 from app.models.reconstruction import HeapReconstruction, ReconstructionJobStatus
+from app.models.survey import FlightStatus, UAVSurvey
+from app.services.report_automation import (
+    finalize_reconstruction_and_generate_report,
+    sync_survey_status_on_failure,
+)
 from app.core.photogrammetry.real_photogrammetry_engine import (
     RealSparsePhotogrammetryService,
     SparseReconstructionResult
@@ -340,7 +345,7 @@ async def run_reconstruction_job_async(
     output_dir = os.path.join(RECONSTRUCTIONS_DIR, recon_id_str)
     os.makedirs(output_dir, exist_ok=True)
 
-    # 1. Update state: QUEUED -> SPARSE_SFM
+    # 1. Update state: QUEUED -> SPARSE_SFM & link UAVSurvey.status = PROCESSING
     async with AsyncSessionLocal() as session:
         stmt = select(HeapReconstruction).where(HeapReconstruction.id == reconstruction_id)
         res = await session.execute(stmt)
@@ -349,6 +354,13 @@ async def run_reconstruction_job_async(
             record.job_status = ReconstructionJobStatus.SPARSE_SFM
             record.total_images_count = len(image_paths)
             record.error_message = None
+            s_res = await session.execute(select(UAVSurvey).where(UAVSurvey.id == survey_id))
+            survey = s_res.scalar_one_or_none()
+            if survey:
+                if not record.parcel_id:
+                    record.parcel_id = survey.parcel_id
+                survey.flight_status = FlightStatus.PROCESSING
+                survey.job_id = record.id
             await session.commit()
 
     # 2. Execute pipeline in worker thread
@@ -391,6 +403,7 @@ async def run_reconstruction_job_async(
             record.error_message = f"[{pipeline_result.get('failed_stage', 'UNKNOWN')}] {pipeline_result.get('error_message', 'Reconstruction failed')}"
             record.volume_cubic_meters = None
             record.estimated_mass_quintals = None
+            await sync_survey_status_on_failure(session, record)
             await session.commit()
             logger.warning("Reconstruction %s marked as FAILED: %s", recon_id_str, record.error_message)
             return
@@ -452,6 +465,7 @@ async def run_reconstruction_job_async(
             record.topdown_preview_url = _publish_artifact(topdown_info["preview_path"], f"reconstructions/{recon_id_str}/topdown_preview.png") or topdown_info.get("preview_url")
 
         record.error_message = None
+        await finalize_reconstruction_and_generate_report(session, record)
         await session.commit()
         logger.info(
             "Reconstruction %s successfully completed (%s): %d aligned images, %d sparse pts, %d dense pts, %d mesh faces.",
@@ -715,6 +729,7 @@ async def compute_reconstruction_volume_async(
             record.roi_validated = True
             if record.scale_status == "UNSCALED":
                 record.scale_status = "VALIDATED"
+            await finalize_reconstruction_and_generate_report(session, record)
             await session.commit()
 
     # 5. Update quality_report.json

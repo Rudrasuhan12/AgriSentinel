@@ -71,7 +71,7 @@ TAHASIL_VILLAGES_CATALOG = {
     "Khordha": {
         "Bhubaneswar": [
             "Patia", "Chandaka", "Jatni", "Mendhasal", "Baramunda", 
-            "Raghunathpur", "Khandagiri", "Nayapalli", "Tamando"
+            "Raghunathpur", "Khandagiri", "Nayapalli", "Tamando", "Ghatikia"
         ],
         "Balianta": [
             "Bhingarpur", "Pratapsasan", "Satyabhamapur", "Benupur", "Purusottampur"

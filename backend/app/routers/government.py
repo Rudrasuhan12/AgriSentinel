@@ -262,7 +262,10 @@ async def get_government_cadastral_features(
             id, district_name, tahasil_name, village_name,
             khata_number, plot_number, recorded_area_acres,
             ROUND(CAST(ST_Area(geom::geography) * 0.000247105 AS numeric), 2) as calc_area_acres,
-            ST_AsGeoJSON(geom) as geom_json,
+            CASE
+                WHEN ST_NumGeometries(geom) = 1 THEN ST_AsGeoJSON(ST_GeometryN(geom, 1))
+                ELSE ST_AsGeoJSON(geom)
+            END as geom_json,
             ST_Y(ST_Centroid(geom)) as centroid_lat,
             ST_X(ST_Centroid(geom)) as centroid_lon,
             source, verification_status

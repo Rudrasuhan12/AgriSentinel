@@ -1,9 +1,11 @@
+import os
+import shutil
 import uuid
 import json
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select, func, desc, text
+from sqlalchemy import delete, select, func, desc, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from geoalchemy2.shape import to_shape, from_shape
@@ -367,24 +369,10 @@ async def register_farmer_parcel(
     Validates boundary polygon closure, minimum 3 distinct vertices, calculates geodesic area,
     cross-references official cadastral database, and prevents duplicate plot registration.
     """
-    # 1. Prevent duplicate parcel registration for the same farmer/plot
-    dup_stmt = select(FarmerParcel.id).where(
-        FarmerParcel.farmer_id == current_farmer.id,
-        FarmerParcel.district.ilike(payload.district.strip()),
-        FarmerParcel.sub_district.ilike(payload.sub_district.strip()),
-        FarmerParcel.village.ilike(payload.village.strip()),
-        FarmerParcel.plot_number == payload.plot_number.strip(),
-    )
-    dup_res = await db.execute(dup_stmt)
-    if dup_res.scalar_one_or_none():
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Plot #{payload.plot_number} in {payload.village} is already registered under your farmer account."
-        )
-
-    # 2. Geometry Validation: polygon must have at least 3 distinct vertices
+    # 1. Geometry Validation & Flexible Identifier Resolution
     postgis_geom = None
-    calculated_area = payload.area_acres
+    poly_shape = None
+    has_valid_polygon = False
 
     if payload.geojson_geometry and isinstance(payload.geojson_geometry, dict):
         coords = payload.geojson_geometry.get("coordinates", [])
@@ -405,14 +393,43 @@ async def register_farmer_parcel(
             poly_shape = shape(payload.geojson_geometry)
             if not poly_shape.is_valid:
                 poly_shape = poly_shape.buffer(0)
-            
+
             # Convert to WKB element for GeoAlchemy2
             postgis_geom = from_shape(poly_shape, srid=4326)
+            has_valid_polygon = True
         except Exception as e:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Geospatial error: unable to parse polygon boundary geometry: {str(e)}"
             )
+
+    raw_khata = (payload.khata_number or "").strip()
+    raw_plot = (payload.plot_number or "").strip()
+
+    if not has_valid_polygon and (not raw_khata or not raw_plot):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide Bhulekh Khata & Plot numbers, or draw a field polygon with at least 3 boundary vertices."
+        )
+
+    gps_ref = f"GPS-{uuid.uuid4().hex[:8].upper()}"
+    resolved_khata = raw_khata or gps_ref
+    resolved_plot = raw_plot or gps_ref
+
+    # 2. Prevent duplicate parcel registration for the same farmer/plot
+    dup_stmt = select(FarmerParcel.id).where(
+        FarmerParcel.farmer_id == current_farmer.id,
+        FarmerParcel.district.ilike(payload.district.strip()),
+        FarmerParcel.sub_district.ilike(payload.sub_district.strip()),
+        FarmerParcel.village.ilike(payload.village.strip()),
+        FarmerParcel.plot_number == resolved_plot,
+    )
+    dup_res = await db.execute(dup_stmt)
+    if dup_res.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Plot #{resolved_plot} in {payload.village} is already registered under your farmer account."
+        )
 
     # 3. Cross-reference official Cadastral Survey Dataset in PostGIS
     cadastral_match_stmt = text("""
@@ -428,27 +445,32 @@ async def register_farmer_parcel(
         "district": payload.district.strip(),
         "tahasil": payload.sub_district.strip(),
         "village": payload.village.strip(),
-        "plot": payload.plot_number.strip()
+        "plot": resolved_plot,
     })
     cadastral_match = cadastral_res.fetchone()
 
-    if cadastral_match:
+    if cadastral_match and cadastral_match.verification_status == "OFFICIAL_CADASTRAL":
         cadastral_source = payload.cadastral_source or cadastral_match.source
         verification_status = ParcelVerificationStatus.VERIFIED
     else:
-        cadastral_source = payload.cadastral_source or "Farmer Digitized Boundary (Awaiting Official Cadastral Survey Verification)"
+        cadastral_source = payload.cadastral_source or "Farmer GPS Demarcation (Awaiting Official Cadastral Survey Verification)"
         verification_status = ParcelVerificationStatus.PENDING_VERIFICATION
 
-    # Count existing parcels to format code
+    # Count existing parcels to format a collision-free parcel code even after deletions
     count_res = await db.execute(select(func.count(FarmerParcel.id)))
     idx = (count_res.scalar() or 0) + 1
-    code = f"OD-{payload.district[:3].upper()}-{idx:04d}"
+    prefix = f"OD-{payload.district[:3].upper()}"
+    code = f"{prefix}-{idx:04d}"
+    while (
+        await db.execute(select(FarmerParcel.id).where(FarmerParcel.parcel_code == code))
+    ).scalar_one_or_none():
+        idx += 1
+        code = f"{prefix}-{idx:04d}"
 
     # Compute precise geodesic area from geometry
     calculated_polygon_acres = None
     if postgis_geom and isinstance(payload.geojson_geometry, dict):
         try:
-            poly_shape = shape(payload.geojson_geometry)
             # Shoelace geodesic area calculation approximation
             coords = payload.geojson_geometry.get("coordinates", [[]])[0]
             if coords and len(coords) > 1:
@@ -466,15 +488,19 @@ async def register_farmer_parcel(
         except Exception:
             calculated_polygon_acres = round(payload.area_acres, 2)
 
-    recorded_area = round(float(cadastral_match.recorded_area_acres), 2) if cadastral_match else None
+    recorded_area = (
+        round(float(cadastral_match.recorded_area_acres), 2)
+        if cadastral_match and cadastral_match.verification_status == "OFFICIAL_CADASTRAL"
+        else None
+    )
     final_area = recorded_area if recorded_area else (calculated_polygon_acres or payload.area_acres)
 
     now_utc = datetime.now(timezone.utc)
     new_parcel = FarmerParcel(
         farmer_id=current_farmer.id,
         parcel_code=code,
-        khata_number=payload.khata_number.strip(),
-        plot_number=payload.plot_number.strip(),
+        khata_number=resolved_khata,
+        plot_number=resolved_plot,
         state=payload.state,
         district=payload.district.strip(),
         sub_district=payload.sub_district.strip(),
@@ -484,7 +510,7 @@ async def register_farmer_parcel(
         recorded_area_acres=recorded_area,
         calculated_area_acres=calculated_polygon_acres,
         farmer_entered_area=round(payload.area_acres, 2),
-        cadastral_reference=f"CAD-{cadastral_match.id}" if cadastral_match else "FARMER-DIGITIZED",
+        cadastral_reference=f"CAD-{cadastral_match.id}" if cadastral_match else resolved_plot,
         geom=postgis_geom,
         geojson_geometry=payload.geojson_geometry,
         cadastral_source=cadastral_source,
@@ -494,17 +520,66 @@ async def register_farmer_parcel(
     db.add(new_parcel)
     await db.flush()
 
-    # Add system notification for farmer
-    notif_msg = (
-        f"Parcel {code} (Plot: {payload.plot_number}, Khata: {payload.khata_number}) registered with verified Bhulekh cadastral boundary."
-        if verification_status == ParcelVerificationStatus.VERIFIED
-        else f"Parcel {code} (Plot: {payload.plot_number}, Khata: {payload.khata_number}) submitted with farmer-digitized boundary. Awaiting Bhulekh survey verification."
-    )
+    # Sync newly registered polygon into PostGIS cadastral_parcels so /api/cadastral/by-gps
+    # immediately resolves it dynamically on subsequent GPS lookups.
+    if poly_shape is not None and isinstance(payload.geojson_geometry, dict):
+        if cadastral_match:
+            await db.execute(
+                text(
+                    """
+                    UPDATE cadastral_parcels
+                    SET crop_variety = COALESCE(crop_variety, :crop_variety),
+                        updated_at = NOW()
+                    WHERE id = :cid
+                    """
+                ),
+                {"cid": cadastral_match.id, "crop_variety": payload.primary_crop},
+            )
+        else:
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO cadastral_parcels (
+                        id, state, state_code, district_name, tahasil_name, village_name,
+                        khata_number, plot_number, crop_variety, recorded_area_acres,
+                        geom, geojson_geometry, source, source_reference,
+                        verification_status, created_at, updated_at
+                    ) VALUES (
+                        gen_random_uuid(), :state, 'OD', :district, :tahasil, :mouza,
+                        :khata_no, :plot_no, :crop_variety, :area_acres,
+                        ST_Multi(ST_GeomFromText(:wkt, 4326)), CAST(:geojson AS json), :source, :source_ref,
+                        'FARMER_GPS_REGISTERED', NOW(), NOW()
+                    )
+                    """
+                ),
+                {
+                    "state": payload.state,
+                    "district": payload.district.strip(),
+                    "tahasil": payload.sub_district.strip(),
+                    "mouza": payload.village.strip(),
+                    "khata_no": resolved_khata,
+                    "plot_no": resolved_plot,
+                    "crop_variety": payload.primary_crop,
+                    "area_acres": final_area,
+                    "wkt": poly_shape.wkt,
+                    "geojson": json.dumps(payload.geojson_geometry),
+                    "source": cadastral_source,
+                    "source_ref": code,
+                },
+            )
+
+    # Emit actionable SCHEDULE_SURVEY notification linking straight to UAV Surveys for this parcel
     notif = FarmerNotification(
         farmer_id=current_farmer.id,
-        title="Parcel Registration Recorded",
-        message=notif_msg,
-        notification_type=NotificationType.PARCEL,
+        parcel_id=new_parcel.id,
+        title="Schedule UAV Survey",
+        message=(
+            f"Parcel {resolved_plot} ({code}) is registered. "
+            "Schedule a UAV survey and upload imagery to estimate paddy volume."
+        ),
+        notification_type=NotificationType.SCHEDULE_SURVEY,
+        action_url=f"/uav-surveys?parcelId={new_parcel.id}",
+        is_read=False,
     )
     db.add(notif)
     await db.commit()
@@ -532,6 +607,86 @@ async def register_farmer_parcel(
         verification_status=new_parcel.verification_status.value,
         created_at=now_utc.isoformat(),
     )
+
+
+@router.delete("/parcels/{parcel_id}", status_code=status.HTTP_200_OK)
+async def delete_farmer_parcel(
+    parcel_id: uuid.UUID,
+    current_farmer: User = Depends(require_role(UserRole.FARMER)),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Deletes a farmer-owned cadastral parcel along with its cascaded UAV surveys,
+    3D reconstructions, yield reports, notifications, farmer-registered PostGIS
+    cadastral polygon, and local survey imagery directories.
+    """
+    parcel_res = await db.execute(
+        select(FarmerParcel).where(
+            FarmerParcel.id == parcel_id,
+            FarmerParcel.farmer_id == current_farmer.id,
+        )
+    )
+    parcel = parcel_res.scalar_one_or_none()
+    if not parcel:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Parcel not found or not owned by your account.",
+        )
+
+    parcel_code = parcel.parcel_code
+    survey_rows = (
+        await db.execute(select(UAVSurvey.id).where(UAVSurvey.parcel_id == parcel.id))
+    ).scalars().all()
+    survey_ids = [str(sid) for sid in survey_rows]
+
+    # Remove farmer-demarcated boundary from cadastral_parcels (never touch OFFICIAL_CADASTRAL rows)
+    await db.execute(
+        text(
+            """
+            DELETE FROM cadastral_parcels
+            WHERE verification_status = 'FARMER_GPS_REGISTERED'
+              AND (
+                  source_reference = :parcel_code
+                  OR (
+                      district_name ILIKE :district
+                      AND tahasil_name ILIKE :tahasil
+                      AND village_name ILIKE :village
+                      AND plot_number = :plot
+                  )
+              )
+            """
+        ),
+        {
+            "parcel_code": parcel_code,
+            "district": parcel.district.strip(),
+            "tahasil": parcel.sub_district.strip(),
+            "village": parcel.village.strip(),
+            "plot": parcel.plot_number,
+        },
+    )
+
+    await db.execute(
+        delete(FarmerParcel).where(
+            FarmerParcel.id == parcel_id,
+            FarmerParcel.farmer_id == current_farmer.id,
+        )
+    )
+    await db.commit()
+
+    # Clean up uploaded UAV imagery directories on disk for cascaded surveys
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    upload_survey_root = os.path.join(base_dir, "uploads", "surveys")
+    for sid in survey_ids:
+        target_dir = os.path.join(upload_survey_root, sid)
+        if os.path.isdir(target_dir):
+            shutil.rmtree(target_dir, ignore_errors=True)
+
+    return {
+        "deleted": True,
+        "parcel_id": str(parcel_id),
+        "parcel_code": parcel_code,
+        "removed_surveys": len(survey_ids),
+    }
 
 
 @router.get("/parcels/{parcel_id}/satellite", response_model=dict)
@@ -615,12 +770,17 @@ async def list_farmer_uav_surveys(
 
     items = []
     for s in surveys:
+        p_loc = ", ".join(filter(None, [s.parcel.village, s.parcel.sub_district, s.parcel.district])) if s.parcel else None
         items.append(
             UAVSurveyResponse(
                 id=str(s.id),
                 survey_code=s.survey_code,
                 parcel_id=str(s.parcel_id),
                 parcel_code=s.parcel.parcel_code if s.parcel else "Unknown",
+                plot_number=s.parcel.plot_number if s.parcel else None,
+                location_summary=p_loc,
+                area_acres=round(float(s.parcel.area_acres), 2) if s.parcel else None,
+                primary_crop=s.parcel.primary_crop if s.parcel else None,
                 scheduled_datetime=s.scheduled_datetime.isoformat(),
                 actual_flight_datetime=s.actual_flight_datetime.isoformat() if s.actual_flight_datetime else None,
                 altitude_meters=s.altitude_meters,
@@ -628,7 +788,9 @@ async def list_farmer_uav_surveys(
                 side_overlap_percent=s.side_overlap_percent,
                 ground_sampling_distance_cm=s.ground_sampling_distance_cm,
                 flight_status=s.flight_status.value,
+                status=s.flight_status.value,
                 drone_model=s.drone_model,
+                job_id=str(s.job_id) if s.job_id else None,
                 image_count=counts_map.get(str(s.id), 0),
             )
         )
@@ -658,6 +820,7 @@ async def list_farmer_reconstructions(
             HeapReconstructionResponse(
                 id=str(r.id),
                 survey_id=str(r.survey_id),
+                parcel_id=str(r.parcel_id or (r.survey.parcel_id if r.survey else "")) or None,
                 parcel_code=r.survey.parcel.parcel_code if r.survey and r.survey.parcel else "Unknown",
                 job_status=r.job_status,
                 scale_status=r.scale_status,
@@ -734,9 +897,14 @@ async def list_farmer_notifications(
     return [
         FarmerNotificationResponse(
             id=str(n.id),
+            parcel_id=str(n.parcel_id) if n.parcel_id else None,
+            survey_id=str(n.survey_id) if n.survey_id else None,
+            job_id=str(n.job_id) if n.job_id else None,
+            type=n.notification_type.value,
             title=n.title,
             message=n.message,
             notification_type=n.notification_type.value,
+            action_url=n.action_url,
             is_read=n.is_read,
             created_at=n.created_at.isoformat(),
         )

@@ -74,9 +74,41 @@ export const App: React.FC = () => {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/signup" element={<SignupPage />} />
 
-      {/* Protected Farmer Portal */}
+      {/* Protected Farmer Portal & Deep-Linked Workflow Routes */}
       <Route
         path="/farmer/*"
+        element={
+          <ProtectedRoute allowedRoles={[UserRole.FARMER]}>
+            <FarmerDashboard />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/uav-surveys"
+        element={
+          <ProtectedRoute allowedRoles={[UserRole.FARMER]}>
+            <FarmerDashboard />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/reports"
+        element={
+          <ProtectedRoute allowedRoles={[UserRole.FARMER]}>
+            <FarmerDashboard />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/notifications"
+        element={
+          <ProtectedRoute allowedRoles={[UserRole.FARMER]}>
+            <FarmerDashboard />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/yield-estimates"
         element={
           <ProtectedRoute allowedRoles={[UserRole.FARMER]}>
             <FarmerDashboard />

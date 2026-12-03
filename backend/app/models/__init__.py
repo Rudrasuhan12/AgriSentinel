@@ -8,6 +8,7 @@ from app.models.satellite import SatelliteObservation, SatelliteProcessingStatus
 from app.models.survey import UAVSurvey, FlightStatus, SurveyImage, ImageSourceType
 from app.models.reconstruction import HeapReconstruction
 from app.models.certificate import YieldCertificate, CertificateStatus
+from app.models.report import FieldReport
 from app.models.notification import FarmerNotification, NotificationType
 from app.models.support import SupportContact
 from app.models.cadastral import CadastralParcel
@@ -43,6 +44,7 @@ __all__ = [
     "ImageSourceType",
     "HeapReconstruction",
     "YieldCertificate",
+    "FieldReport",
     "CertificateStatus",
     "FarmerNotification",
     "NotificationType",
