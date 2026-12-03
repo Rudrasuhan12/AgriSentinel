@@ -13,7 +13,7 @@ import {
   X,
   Undo2
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, resolveMediaUrl } from '../api/client';
 
 interface Interactive3DHeapViewerProps {
   height?: string;
@@ -248,7 +248,8 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
       group.remove(obj);
     }
 
-    if (!meshGlbUrl) {
+    const resolvedMeshUrl = resolveMediaUrl(meshGlbUrl);
+    if (!resolvedMeshUrl) {
       setIsLoadingMesh(false);
       return;
     }
@@ -258,7 +259,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
 
     const loader = new GLTFLoader();
     loader.load(
-      meshGlbUrl,
+      resolvedMeshUrl,
       (gltf) => {
         setIsLoadingMesh(false);
         const loadedModel = gltf.scene;
@@ -363,7 +364,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
       },
       undefined,
       (err) => {
-        logger_warn: console.warn('GLTFLoader error:', err);
+        console.warn('GLTFLoader error for URL:', resolvedMeshUrl, err);
         setIsLoadingMesh(false);
         setMeshLoadError('Reconstructed mesh file could not be rendered.');
       }
@@ -372,7 +373,8 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
 
   // 3. Load High-Resolution Aerial Orthomosaic Image for ROI Boundary Tool
   useEffect(() => {
-    if (!isDrawingROI || !topdownPreviewUrl) {
+    const resolvedPreviewUrl = resolveMediaUrl(topdownPreviewUrl);
+    if (!isDrawingROI || !resolvedPreviewUrl) {
       setIsImgLoaded(false);
       imgElementRef.current = null;
       setHoverPos(null);
@@ -389,7 +391,7 @@ export const Interactive3DHeapViewer: React.FC<Interactive3DHeapViewerProps> = (
         canvasRef.current.height = img.naturalHeight || 800;
       }
     };
-    img.src = topdownPreviewUrl;
+    img.src = resolvedPreviewUrl;
   }, [isDrawingROI, topdownPreviewUrl]);
 
   // Interactive ROI Polygon Drawing Canvas Handlers

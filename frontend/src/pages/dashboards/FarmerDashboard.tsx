@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { api } from '../../api/client';
+import { api, resolveMediaUrl } from '../../api/client';
 import { 
   Sprout, 
   MapPin, 
@@ -2572,7 +2572,7 @@ export const FarmerDashboard: React.FC = () => {
                           >
                             <div className="aspect-square w-full relative overflow-hidden bg-slate-900">
                               <img 
-                                src={img.file_url} 
+                                src={resolveMediaUrl(img.file_url)} 
                                 alt={img.filename}
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                                 loading="lazy"
@@ -2583,7 +2583,7 @@ export const FarmerDashboard: React.FC = () => {
                                 }}
                               />
                               <a 
-                                href={img.file_url} 
+                                href={resolveMediaUrl(img.file_url)} 
                                 target="_blank" 
                                 rel="noreferrer"
                                 className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/60 text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/80"

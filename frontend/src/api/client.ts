@@ -2,6 +2,26 @@
 const rawBase: string = 
   ((import.meta as any).env?.VITE_API_URL as string) || "/api";
 
+export function resolveMediaUrl(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (/^(https?:\/\/|blob:|data:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  const cleanPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  const trimmedBase = (rawBase || "/api").trim();
+  if (/^https?:\/\//i.test(trimmedBase)) {
+    try {
+      const origin = new URL(trimmedBase).origin;
+      return `${origin}${cleanPath}`;
+    } catch {
+      return cleanPath;
+    }
+  }
+  return cleanPath;
+}
+
 export function buildApiUrl(endpoint: string): string {
   // Normalize base: strip trailing slashes
   let base = (rawBase || "/api").trim().replace(/\/+$/, "");
